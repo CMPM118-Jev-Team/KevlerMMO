@@ -30,6 +30,13 @@ repos:
   # The full gate runs on push, not on commit, because it includes tests.
   - repo: local
     hooks:
+      - id: diff-budget
+        name: diff budget (reviewable commit size)
+        entry: python scripts/diff_budget.py --staged
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
       - id: full-gate
         name: full gate (ruff, tach, fast tests, coverage report)
         entry: python scripts/check.py --full

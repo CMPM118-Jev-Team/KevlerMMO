@@ -22,6 +22,8 @@ skill. The human approves the plan before implementation starts.
    - **Tests** — which fast tests to add or update.
    - **Decisions needed** — anything in tier 1 or tier 3 of the decision rule.
    - **Assumptions** — list every assumption you made.
+   Split the work into steps that each fit the reviewability budget in
+   `AGENTS.md`. If a step cannot be split, name the limit in "Decisions needed".
 5. If the request is ambiguous, put the ambiguity in "Decisions needed" and
    stop. Do not pick silently.
 6. Wait for explicit approval. Only then implement, in small steps.

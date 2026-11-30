@@ -12,7 +12,9 @@ python scripts/dev_setup.py
 This works on Linux, macOS and Windows. It creates `.venv`, installs dev
 dependencies, installs the pre-commit and pre-push hooks, sets the commit
 template, and generates skill redirects. Re-run it after changing
-`AGENTS.md`, skills, hooks or dependencies.
+`AGENTS.md`, skills, hooks or dependencies. `python scripts/dev_setup.py --agent`
+verifies setup and repairs it when broken; Claude Code runs that automatically
+at every session start.
 
 ## Workflow
 
@@ -25,10 +27,17 @@ template, and generates skill redirects. Re-run it after changing
 
 ## What the hooks do
 
-- **pre-commit**: ruff lint and format, secret scan, file hygiene.
-- **pre-push**: `check.py --full` (ruff, tach, fast tests, advisory diff
-  coverage). This is the gate you asked for. `--no-verify` bypasses it, so CI
-  is a signal only; the default branch is not protected.
+- **pre-commit**: ruff lint and format, secret scan, file hygiene, and a
+  warning from the diff budget (400 lines / 12 files / 250 lines in one file).
+  It never blocks a human commit; record any accepted exception in the PR brief.
+- **pre-push**: `check.py --full` (ruff, tach, diff budget, fast tests, advisory
+  diff coverage). This is the gate you asked for. `--no-verify` bypasses it, so
+  CI is a signal only; the default branch is not protected.
+
+The budget is hard for agents, soft for humans. Claude Code's `PreToolUse`
+hook denies edits past the limit. A human who accepts the warning sets
+`DIFF_BUDGET_LIFT=1` in their own shell (e.g. `DIFF_BUDGET_LIFT=1 claude`);
+agents must never set it or weaken the checker.
 
 ## Checks
 

@@ -9,9 +9,10 @@ def test_fast_gate_checks_format_instead_of_rewriting():
 	assert not any(cmd.startswith("ruff format .") for cmd in fast)
 
 
-def test_fast_gate_runs_tach_and_fast_tests():
+def test_fast_gate_runs_tach_diff_budget_and_fast_tests():
 	fast = [" ".join(cmd) for cmd in commands("fast", "origin/2.1")]
 	assert "tach check" in fast
+	assert "python scripts/diff_budget.py" in fast
 	assert any("pytest tests/fast" in cmd for cmd in fast)
 
 

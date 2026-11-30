@@ -1,14 +1,42 @@
 {
   "permissions": {
     "deny": [
-      "Bash(git commit)",
-      "Bash(git commit *)",
-      "Bash(git commit --amend*)",
-      "Bash(git push)",
-      "Bash(git push *)",
-      "Bash(git push --force*)",
-      "Bash(git push -f*)",
-      "Bash(git reset --hard*)"
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git reset --hard:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/diff_budget.py --claude-gate"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/dev_setup.py --agent"
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts/dev_setup.py --rules"
+          }
+        ]
+      }
     ]
   }
 }

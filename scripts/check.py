@@ -54,6 +54,7 @@ def commands(mode, base):
 		["ruff", "format", "--check", "."],
 		["ruff", "check", "."],
 		["tach", "check"],
+		["python", "scripts/diff_budget.py"],
 		[py, "-m", "pytest", "tests/fast", "-q"],
 		["detect-secrets-hook", "--baseline", ".secrets.baseline"],
 	]
@@ -87,7 +88,7 @@ def run_all(mode, root, fix=False):
 
 	failed = []
 	for cmd in commands(mode, base_ref(root)):
-		resolved = [py, "-m", "pytest", *cmd[3:]] if cmd[0] == "python" else cmd
+		resolved = [py, *cmd[1:]] if cmd[0] == "python" else cmd
 		if cmd[0] == "detect-secrets-hook":
 			tracked = subprocess.check_output(
 				[

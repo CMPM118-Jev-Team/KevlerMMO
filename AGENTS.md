@@ -19,6 +19,11 @@ Do not start work before it succeeds. Re-run it after changing `AGENTS.md`,
 skills, hooks or dependencies. `python scripts/dev_setup.py --check` is the
 non-mutating version used in CI.
 
+The agent runs setup first even if the human forgets to ask. Claude Code gets
+this from a `SessionStart` hook that calls `python scripts/dev_setup.py --agent`
+(verify, repair if needed, restate the rules). Every other agent must run that
+same command before its first read or edit, and must stop if it fails.
+
 ## Non-negotiables
 
 - **Never run `git push`.** The human pushes, from their own terminal. Tool
@@ -47,10 +52,36 @@ are reading.
 | Format and lint pass                             | ruff in pre-commit and `check.py`                                                                      | Hard                                                                |
 | Module dependencies and no cycles                | `tach check` in `check.py`                                                                             | Hard                                                                |
 | Fast tests pass                                  | `pytest tests/fast` in `check.py`                                                                      | Hard                                                                |
+| Diff stays reviewable                            | `diff_budget.py` fast gate + Claude `PreToolUse` hook; human lifts with `DIFF_BUDGET_LIFT=1`   | Agent-hard, human-soft                                               |
+| Setup verified before work                       | `dev_setup.py --agent` via `SessionStart` (Claude Code); explicit first action for other agents        | Hard for Claude Code; rule elsewhere                                |
 | Changed lines have tests                         | advisory `diff-cover` and the review checklist                                                         | Advisory                                                            |
 | Plan approved before non-trivial work            | `plan-change` skill and the human                                                                      | Advisory                                                            |
 | One logical change per commit                    | review checklist and the human                                                                         | Advisory                                                            |
 | Generated data is never hand-edited              | review checklist                                                                                       | Advisory                                                            |
+
+## Reviewability budget
+
+A change must fit in one human's review sitting. `scripts/diff_budget.py`
+enforces these limits in the fast gate and at pre-commit:
+
+- 400 changed lines (additions + deletions) per commit.
+- 12 files per commit.
+- 250 changed lines in any single file.
+
+Untracked but non-ignored files count; ignored/generated files do not. A rename
+shows as a delete plus an add. The gate is hard for agents and soft for humans:
+Claude Code's `PreToolUse` hook denies edits past the limit; the fast gate and
+pre-commit hook only warn. A human who accepts the warning lifts the gate with
+`DIFF_BUDGET_LIFT=1` in their own shell (e.g. `DIFF_BUDGET_LIFT=1 claude`) and
+records the exception in the PR brief. Agents must never set that variable or
+weaken the checker. Replay a past commit through the same limits with:
+`git show --numstat --format= SHA | python scripts/diff_budget.py --from-numstat`.
+
+For human-readable code: one concern per change; small functions with shallow
+nesting; no speculative helper until it has two real call sites; no reformatting
+of untouched code; comments explain why, not what; new public functions have
+type hints and a docstring; tests land with the behavior they cover. If you
+cannot explain every changed line, simplify it before hand-off.
 
 ## Decision rule
 
@@ -75,6 +106,8 @@ state the trade-off, and recommend one. State your assumptions in the plan.
   read the code, propose exact files and functions, alternatives, risks, test
   plan and open questions, then wait for approval. Do not edit before approval.
 - Implement in small steps. Show the diff after each step.
+- If the diff budget is exceeded, stop and split the work. Do not raise the
+  limits, weaken the checker, or continue silently.
 - One logical change per commit. No drive-by refactors, no unrelated
   formatting, no "while I was here" changes.
 - If a request is ambiguous, ask. Do not guess and do not hide the guess.
@@ -94,6 +127,8 @@ state the trade-off, and recommend one. State your assumptions in the plan.
 
 ```
 python scripts/dev_setup.py            # one-time setup; --check for CI
+python scripts/dev_setup.py --agent    # verify/repair setup, restate rules
+python scripts/diff_budget.py          # reviewability gate (--staged at commit)
 python scripts/check.py --fast         # commit-time checks
 python scripts/check.py --full         # push-time checks
 python scripts/check.py --fix          # apply ruff fixes

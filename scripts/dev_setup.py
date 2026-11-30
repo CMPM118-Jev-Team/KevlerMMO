@@ -105,11 +105,47 @@ def setup(root):
 	return 0
 
 
+RULES = (
+	"[agent-bootstrap] Setup verified.\n"
+	"Rules: plan first for non-trivial work; keep each diff within 400 lines, 12 "
+	"files and 250 lines per file; never push; never commit unless explicitly "
+	"told; run check.py --full before hand-off. Full contract: AGENTS.md."
+)
+
+
+def print_rules():
+	print(RULES, flush=True)
+
+
+def agent_bootstrap(root):
+	"""SessionStart hook: verify setup, repair it if broken, restate the rules."""
+	if check_mode(root) == 0:
+		print_rules()
+		return 0
+	print("\nSetup check failed; running python scripts/dev_setup.py ...", flush=True)
+	if setup(root) != 0:
+		print("[agent-bootstrap] Setup FAILED. Fix it before starting work.", file=sys.stderr)
+		return 1
+	print_rules()
+	return 0
+
+
 if __name__ == "__main__":
 	if not preconditions():
 		raise SystemExit(1)
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--check", action="store_true")
+	parser.add_argument(
+		"--agent", action="store_true", help="verify or repair setup, then print rules"
+	)
+	parser.add_argument(
+		"--rules", action="store_true", help="print only the rules (after compaction)"
+	)
 	args = parser.parse_args()
 	root = repo_root()
-	raise SystemExit(check_mode(root) if args.check else setup(root))
+	if args.rules:
+		print_rules()
+	elif args.agent:
+		raise SystemExit(agent_bootstrap(root))
+	else:
+		raise SystemExit(check_mode(root) if args.check else setup(root))
