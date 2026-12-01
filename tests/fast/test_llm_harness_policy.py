@@ -54,23 +54,10 @@ def test_uses_a_potion_when_health_is_low():
 	assert survival_action(snapshot) == {"Use": {"InventoryItem": 1}}
 
 
-def test_flees_when_hurt_and_a_threat_is_adjacent():
+def test_leaves_fleeing_to_the_plans_even_when_hurt():
 	snapshot = make_snapshot(
 		health=20,
 		options=MOVE_MENU,
-		entities=(Entity(3, 7, "npc", 0, 1, 90, 50, 50, 2),),
-	)
-
-	assert survival_action(snapshot) == {"Move": {"Direction": 3}}
-
-
-def test_does_not_flee_into_the_threat():
-	snapshot = make_snapshot(
-		health=20,
-		options=(
-			Option("move:east", "Move", {"Direction": 2}),
-			Option("move:stay", "Move", {"Direction": 4}),
-		),
 		entities=(Entity(3, 7, "npc", 0, 1, 90, 50, 50, 2),),
 	)
 

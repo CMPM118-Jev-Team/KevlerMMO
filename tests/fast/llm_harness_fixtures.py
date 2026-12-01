@@ -3,7 +3,7 @@
 Not a test module: pytest imports it as a plain helper beside the tests.
 """
 
-from llm_harness.perception import MAP_WIDTH, Entity, Item, Listing, Option, Snapshot
+from llm_harness.perception import MAP_RADIUS, MAP_WIDTH, Entity, Item, Listing, Option, Snapshot
 
 
 def make_small_game(map_dir, agents: int = 2):
@@ -15,6 +15,14 @@ def make_small_game(map_dir, agents: int = 2):
 	env = make_env(agents, 10, path_maps=f"{map_dir}/", map_size=1, generate_maps=True)
 	obs, _ = env.reset(seed=1)
 	return env, obs
+
+
+def make_tiles(features: dict | None = None) -> tuple[int, ...]:
+	"""An all-grass view; ``features`` maps (dr, dc) offsets from the agent to a material."""
+	tiles = [2] * (MAP_WIDTH * MAP_WIDTH)
+	for (dr, dc), material in (features or {}).items():
+		tiles[(dr + MAP_RADIUS) * MAP_WIDTH + dc + MAP_RADIUS] = material
+	return tuple(tiles)
 
 
 def make_snapshot(**overrides) -> Snapshot:

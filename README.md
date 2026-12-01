@@ -90,7 +90,7 @@ prompt loop:
 - `llm_harness/systemone.py` — stdlib HTTP client for `POST /v1/systemone`,
   with retries and usage accounting. No new dependency.
 - `llm_harness/policy.py` — deterministic survival rules first (eat, drink a
-  potion, step away), then the model.
+  potion), then the model.
 - `llm_harness/adapter.py`, `llm_harness/env.py` — the nmmo boundary.
 
 The API key is read from `TYPESAFE_API_KEY`. It is never logged.

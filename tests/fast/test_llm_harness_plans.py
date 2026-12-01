@@ -1,0 +1,88 @@
+from llm_harness_fixtures import make_snapshot, make_tiles
+
+from llm_harness.constants import FISH, FOLIAGE, ORE, STONE, WATER
+from llm_harness.perception import DIRECTIONS, Entity, Item, Option
+from llm_harness.plans import plans
+
+MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
+
+
+def npc(entity_id: int, dr: int, dc: int, health: int = 40, npc_type: int = 3) -> Entity:
+	"""A hostile level-4 NPC: we deal 6 per hit, it deals 19."""
+	return Entity(entity_id, entity_id, "npc", dr, dc, health, 100, 100, 1, npc_type, 4, 6, 19)
+
+
+def by_id(snapshot) -> dict:
+	return {p.plan_id: p for p in plans(snapshot)}
+
+
+def quiet(**overrides):
+	"""Open grass, every move legal, no creatures or items unless the test adds them."""
+	values = {"entities": (), "inventory": (), "options": MOVES, "tiles": make_tiles()}
+	values.update(overrides)
+	return make_snapshot(**values)
+
+
+def test_drink_walks_next_to_the_nearest_water():
+	got = by_id(quiet(tiles=make_tiles({(0, -4): WATER, (5, 5): WATER})))
+	assert got["drink"].steps == 3
+	assert got["drink"].desc == "Drink at water: 3 steps, offset (+0,-3)"
+
+
+def test_water_behind_stone_is_not_offered():
+	wall = {(r, c): STONE for r in range(-7, 8) for c in (-2,)}
+	got = by_id(quiet(tiles=make_tiles({(0, -4): WATER, **wall})))
+	assert "drink" not in got
+
+
+def test_gathering_stands_on_the_tile_or_beside_a_fishing_spot():
+	tiles = make_tiles({(0, 0): FOLIAGE, (2, 0): ORE, (-3, 0): FISH})
+	got = by_id(quiet(tiles=tiles))
+	assert got["forage"].steps == 0
+	assert got["ore"].steps == 2
+	assert got["fish"].steps == 2  # stands at (-2, 0), next to the spot
+	assert "tree" not in got and "herb" not in got
+
+
+def test_close_creature_offers_attack_and_flee():
+	got = by_id(quiet(entities=(npc(9, -2, 0),)))
+	assert got["attack:9"].steps == 0  # already within reach
+	seen = (
+		"hostile npc level 4 at distance 2, offset (-2,+0), health 40, item level 1, "
+		"you deal 6, it deals 19"
+	)
+	assert got["attack:9"].desc == f"Attack the {seen}: 0 steps"
+	assert got["flee"].desc == f"Flee from the {seen}"
+
+
+def test_npc_without_adapter_info_is_just_an_npc():
+	got = by_id(quiet(entities=(npc(9, -2, 0, npc_type=0),)))
+	assert got["attack:9"].desc.startswith("Attack the npc at distance 2")
+
+
+def test_cornered_agent_is_not_offered_flee():
+	toward = (MOVES[3], MOVES[4])  # only west (toward it) and stay are legal
+	got = by_id(quiet(entities=(npc(9, 0, -2),), options=toward))
+	assert "flee" not in got
+	assert "attack:9" in got
+
+
+def test_far_creature_needs_a_walk_and_no_flee():
+	got = by_id(quiet(entities=(npc(4, 0, 7),)))
+	assert got["attack:4"].steps == 4
+	assert "flee" not in got
+
+
+def test_walled_in_creature_cannot_be_attacked():
+	ring = {(r, c): STONE for r in range(-7, 8) for c in range(-7, 8) if max(abs(r), abs(c)) == 1}
+	got = by_id(quiet(entities=(npc(5, 6, 6),), tiles=make_tiles(ring)))
+	assert "attack:5" not in got and "flee" not in got
+
+
+def test_items_follow_the_legal_use_options():
+	inventory = (Item(0, 16, 1, 2, False), Item(1, 5, 1, 1, True), Item(2, 17, 2, 1, False))
+	options = tuple(Option(f"use:{s}", "Use", {"InventoryItem": s}) for s in (0, 1))
+	got = by_id(quiet(inventory=inventory, options=options))
+	assert got["use:0"].desc == "Eat the ration level 1"
+	assert "use:1" not in got  # equipped spear: Use would take it off
+	assert "use:2" not in got  # the potion has no legal Use this tick

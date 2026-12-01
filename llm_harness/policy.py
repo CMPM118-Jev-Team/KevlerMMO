@@ -2,9 +2,10 @@
 
 Jev is an evaluator, not an agent. It has no memory of the previous tick and no
 world model, so the cheapest way to keep an agent alive is code: eat before
-starving, drink a potion before dying, step away from an adjacent attacker.
-Those rules are deterministic, free and instant, and they are the "use code
-when you can" half of the TypeSafe architecture.
+starving, drink a potion before dying. Those rules are deterministic, free
+and instant, and they are the "use code when you can" half of the TypeSafe
+architecture. Fleeing is a choice rather than a rule: plans.py offers it as
+the "flee" plan.
 
 The model is asked only when the rules have nothing to say, which is most of
 the interesting ticks: where to go, what to attack, what to trade.
@@ -13,22 +14,13 @@ the interesting ticks: where to go, what to attack, what to trade.
 from dataclasses import dataclass, field
 
 from llm_harness.actions import fallback, option_id_for
-from llm_harness.perception import (
-	DIRECTION_STEPS,
-	DIRECTIONS,
-	POTION,
-	RATION,
-	Snapshot,
-	to_state,
-	usable_items,
-)
+from llm_harness.perception import POTION, RATION, Snapshot, to_state, usable_items
 from llm_harness.questions import ACTION_QUESTION, build_questions, compose_action
 from llm_harness.systemone import Response, SystemOneClient
 
 DEFAULT_FOOD_THRESHOLD = 25
 DEFAULT_WATER_THRESHOLD = 25
 DEFAULT_POTION_THRESHOLD = 40
-DEFAULT_FLEE_THRESHOLD = 35
 
 
 @dataclass
@@ -51,9 +43,8 @@ def survival_action(
 	food_threshold: int = DEFAULT_FOOD_THRESHOLD,
 	water_threshold: int = DEFAULT_WATER_THRESHOLD,
 	potion_threshold: int = DEFAULT_POTION_THRESHOLD,
-	flee_threshold: int = DEFAULT_FLEE_THRESHOLD,
 ) -> dict[str, dict[str, int]] | None:
-	"""Eat, drink or flee when a threshold is crossed, else ``None``.
+	"""Eat or drink when a threshold is crossed, else ``None``.
 
 	A ration restores both food and water; a potion restores health. Both only
 	appear in ``Use`` when the level and listing rules allow it, so the rules
@@ -71,37 +62,7 @@ def survival_action(
 		if potion is not None:
 			return {"Use": {"InventoryItem": potion.slot}}
 
-	if snapshot.health < flee_threshold:
-		direction = _flee_direction(snapshot)
-		if direction is not None:
-			return {"Move": {"Direction": DIRECTIONS.index(direction)}}
-
 	return None
-
-
-def _flee_direction(snapshot: Snapshot) -> str | None:
-	"""The legal step that puts the most distance between us and the nearest threat."""
-	threats = [
-		entity for entity in snapshot.entities if entity.kind != "you" and entity.distance <= 1
-	]
-	if not threats:
-		return None
-	threat = min(threats, key=lambda entity: (entity.distance, entity.entity_id))
-
-	moves = [
-		option.option_id.split(":")[1]
-		for option in snapshot.options
-		if option.head == "Move" and option.option_id != "move:stay"
-	]
-	best = None
-	best_distance = threat.distance
-	for direction in moves:
-		drow, dcol = DIRECTION_STEPS[direction]
-		distance = max(abs(threat.dr - drow), abs(threat.dc - dcol))
-		if distance > best_distance:
-			best = direction
-			best_distance = distance
-	return best
 
 
 class SystemOnePolicy:
