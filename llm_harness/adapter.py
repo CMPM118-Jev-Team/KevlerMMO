@@ -11,7 +11,9 @@ from nmmo.core.tile import TileState
 from nmmo.systems.item import ItemState
 
 from llm_harness.actions import options_from_masks
-from llm_harness.perception import Entity, Item, Listing, Snapshot
+from llm_harness.combat import preview_damage
+from llm_harness.constants import NPC_TYPES
+from llm_harness.perception import STYLES, Entity, Item, Listing, Snapshot
 
 TILE_COLS = TileState.State.attr_name_to_col
 ITEM_COLS = ItemState.State.attr_name_to_col
@@ -31,8 +33,9 @@ def snapshot(
 	"""Build a Snapshot from one agent's observation.
 
 	``observations`` is the dict returned by ``env.reset``/``env.step``. ``env``
-	is used only for the named ``env.obs[agent_id]`` helpers, which avoid
-	hard-coding the entity and item column layouts here.
+	is used for the named ``env.obs[agent_id]`` helpers, which avoid hard-coding
+	the entity and item column layouts here, and for the live entities that the
+	damage preview needs.
 	"""
 	view = env.obs[agent_id]
 	me = view.entity(agent_id)
@@ -40,7 +43,7 @@ def snapshot(
 		raise ValueError(f"agent {agent_id} is not in its own observation; it is probably dead")
 
 	agent_obs = observations[agent_id]
-	entities = _entities(view, me)
+	entities = _entities(env, view, me)
 	gold = int(me.gold)
 	market = _market(view, gold)
 	options = options_from_masks(
@@ -76,7 +79,8 @@ def _tiles(view) -> tuple[int, ...]:
 	return tuple(int(value) for value in view.tiles[:, column])
 
 
-def _entities(view, me) -> tuple[Entity, ...]:
+def _entities(env, view, me) -> tuple[Entity, ...]:
+	me_live = env.realm.players.get(int(me.id))
 	entities = []
 	for index, entity_id in enumerate(view.entities.ids):
 		if entity_id == 0:
@@ -84,25 +88,52 @@ def _entities(view, me) -> tuple[Entity, ...]:
 		entity = view.entity(int(entity_id))
 		if entity is None:
 			continue
+		kind = (
+			"you" if int(entity.id) == int(me.id) else ("player" if entity.npc_type == 0 else "npc")
+		)
+		npc = env.realm.npcs.get(int(entity.id)) if kind == "npc" else None
 		entities.append(
 			Entity(
 				index=index,
 				entity_id=int(entity.id),
-				kind=(
-					"you"
-					if int(entity.id) == int(me.id)
-					else ("player" if entity.npc_type == 0 else "npc")
-				),
+				kind=kind,
 				dr=int(entity.row) - int(me.row),
 				dc=int(entity.col) - int(me.col),
 				health=int(entity.health),
 				food=int(entity.food),
 				water=int(entity.water),
 				item_level=int(entity.item_level),
+				**(_combat(env.config, me_live, npc, entity) if npc and me_live else {}),
 			)
 		)
 	entities.sort(key=lambda entity: (entity.distance, entity.entity_id))
 	return tuple(entities)
+
+
+def _combat(config, me, npc, row) -> dict:
+	"""An NPC's type, highest combat level and one hit's damage each way.
+
+	The observation has no damage, so it is previewed on the live entities with the same
+	arithmetic as a real hit. A passive NPC never attacks, so its damage to us is 0.
+	"""
+	npc_type = int(row.npc_type)
+	hits_back = NPC_TYPES.get(npc_type) != "passive"
+	their_style = npc.skills.style.__name__.lower()
+	return {
+		"npc_type": npc_type,
+		"level": max(int(getattr(row, f"{style}_level")) for style in STYLES),
+		"dmg_out": preview_damage(config, me, npc, _held_style(me.equipment.held.item)),
+		"dmg_in": preview_damage(config, npc, me, their_style) if hits_back else 0,
+	}
+
+
+def _held_style(item) -> str:
+	"""The combat style the held weapon attacks with; melee for bare hands or a tool."""
+	if item is None:
+		return "melee"
+	attack = {style: getattr(item, f"{style}_attack").val for style in STYLES}
+	best = max(attack, key=attack.get)
+	return best if attack[best] > 0 else "melee"
 
 
 def _inventory(view) -> tuple[Item, ...]:

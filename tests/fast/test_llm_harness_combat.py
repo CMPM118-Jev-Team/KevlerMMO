@@ -8,25 +8,20 @@ import pytest
 
 pytest.importorskip("nmmo")
 
-import nmmo
+from llm_harness_fixtures import make_small_game
 from nmmo.entity import npc as nmmo_npc
 from nmmo.systems import combat
 from nmmo.systems import item as nmmo_item
 
 from llm_harness import constants as C
 from llm_harness.combat import preview_damage
-from llm_harness.env import HarnessConfig
 from llm_harness.perception import STYLES
 
 
 @pytest.fixture(scope="module")
 def game(tmp_path_factory):
-	config = HarnessConfig(2, 10, path_maps=str(tmp_path_factory.mktemp("maps")) + "/")
-	config.set("MAP_FORCE_GENERATION", True)
-	config.set("MAP_N", 1)
-	env = nmmo.Env(config, seed=1)
-	env.reset(seed=1)
-	realm = env.realm
+	env, _ = make_small_game(tmp_path_factory.mktemp("maps"))
+	config, realm = env.config, env.realm
 	fighter, other = realm.players.values()
 	for owner, kind in ((fighter, nmmo_item.Spear), (fighter, nmmo_item.Whetstone)):
 		gear = kind(realm, 1)

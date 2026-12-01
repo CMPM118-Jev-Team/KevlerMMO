@@ -1,0 +1,75 @@
+"""The adapter's NPC fields (type, level, damage) in a small real game.
+
+One game for the module: a hostile NPC beside player 1 (bare hands) and a passive one
+beside player 2 (holding a wand), then a single step so both appear in the observations.
+"""
+
+import pytest
+
+pytest.importorskip("nmmo")
+
+import numpy as np
+from llm_harness_fixtures import make_small_game
+from nmmo.entity.npc import NPC
+from nmmo.systems import item as nmmo_item
+
+from llm_harness.adapter import snapshot
+from llm_harness.combat import preview_damage
+from llm_harness.perception import STYLES
+
+
+def spawn_beside(env, agent_id: int, danger: float):
+	"""Spawn an NPC next to the agent the way nmmo does (level, style, equipment)."""
+	realm = env.realm
+	row, col = realm.players[agent_id].pos
+	for dr, dc in ((0, 2), (2, 0), (0, -2), (-2, 0)):
+		npc = NPC.default_spawn(
+			realm, (row + dr, col + dc), realm.npcs.next_id, np.random.default_rng(0), danger
+		)
+		if npc:
+			realm.npcs.spawn_entity(npc)
+			realm.npcs.next_id -= 1
+			return npc
+	raise AssertionError("no free tile beside the agent")
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+	env, _ = make_small_game(tmp_path_factory.mktemp("maps"))
+	wand = nmmo_item.Wand(env.realm, 1)
+	env.realm.players[2].inventory.receive(wand)
+	wand.use(env.realm.players[2])
+	hostile = spawn_beside(env, 1, danger=0.9)
+	passive = spawn_beside(env, 2, danger=0.1)
+	obs, *_ = env.step({})
+	return env, obs, hostile, passive
+
+
+def row_for(world, agent_id: int, npc):
+	env, obs, *_ = world
+	return next(e for e in snapshot(env, agent_id, obs).entities if e.entity_id == npc.ent_id)
+
+
+def test_hostile_npc_gets_type_level_and_both_damages(world):
+	env, _, hostile, _ = world
+	me = env.realm.players[1]
+	row = row_for(world, 1, hostile)
+	assert row.npc_type == hostile.npc_type.val == 3
+	assert row.level == max(getattr(hostile.skills, s).level.val for s in STYLES) > 1
+	assert row.dmg_out == preview_damage(env.config, me, hostile, "melee")  # bare hands
+	style = hostile.skills.style.__name__.lower()
+	assert row.dmg_in == preview_damage(env.config, hostile, me, style) > 0
+
+
+def test_passive_npc_never_hits_back_and_a_wand_attacks_with_magic(world):
+	env, _, _, passive = world
+	row = row_for(world, 2, passive)
+	assert row.npc_type == 1
+	assert row.dmg_in == 0
+	assert row.dmg_out == preview_damage(env.config, env.realm.players[2], passive, "mage")
+
+
+def test_players_keep_the_defaults(world):
+	env, obs, *_ = world
+	you = next(e for e in snapshot(env, 1, obs).entities if e.kind == "you")
+	assert (you.npc_type, you.level, you.dmg_out, you.dmg_in) == (0, 0, 0, 0)

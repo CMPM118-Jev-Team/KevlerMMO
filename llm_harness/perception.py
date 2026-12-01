@@ -93,6 +93,12 @@ class Entity:
 	food: int
 	water: int
 	item_level: int
+	# Filled by the adapter for NPCs; 0 when unknown. npc_type is constants.NPC_TYPES' key,
+	# level the highest combat skill, and dmg_out/dmg_in one hit each way right now.
+	npc_type: int = 0
+	level: int = 0
+	dmg_out: int = 0
+	dmg_in: int = 0
 
 	@property
 	def distance(self) -> int:
@@ -174,11 +180,14 @@ def offset_text(dr: int, dc: int) -> str:
 
 
 def describe_entity(entity: Entity) -> str:
-	"""One line naming an entity, for questions and anything else that lists it."""
-	return (
-		f"{entity.kind} at distance {entity.distance}, {offset_text(entity.dr, entity.dc)}, "
+	"""One line naming an entity; NPCs the adapter filled also get type, level and damage."""
+	kind = C.NPC_TYPES.get(entity.npc_type)
+	name = f"{kind} npc level {entity.level}" if kind else entity.kind
+	text = (
+		f"{name} at distance {entity.distance}, {offset_text(entity.dr, entity.dc)}, "
 		f"health {entity.health}, item level {entity.item_level}"
 	)
+	return f"{text}, you deal {entity.dmg_out}, it deals {entity.dmg_in}" if kind else text
 
 
 def render_map(tiles: tuple[int, ...]) -> str:

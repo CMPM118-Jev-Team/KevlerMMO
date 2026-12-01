@@ -6,6 +6,17 @@ Not a test module: pytest imports it as a plain helper beside the tests.
 from llm_harness.perception import MAP_WIDTH, Entity, Item, Listing, Option, Snapshot
 
 
+def make_small_game(map_dir, agents: int = 2):
+	"""A real nmmo game on one map generated into ``map_dir`` (about 2 s). Returns the env
+	and its first observations. Imports nmmo here so this module stays nmmo-free."""
+	from llm_harness.env import make_env
+
+	# map_size is HarnessConfig's name for nmmo's MAP_N, the number of maps
+	env = make_env(agents, 10, path_maps=f"{map_dir}/", map_size=1, generate_maps=True)
+	obs, _ = env.reset(seed=1)
+	return env, obs
+
+
 def make_snapshot(**overrides) -> Snapshot:
 	values = {
 		"agent_id": 1,
