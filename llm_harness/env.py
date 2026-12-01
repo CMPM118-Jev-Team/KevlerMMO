@@ -44,6 +44,7 @@ class HarnessConfig(
 		map_center: int = 128,
 		map_size: int = 256,
 		path_maps: str = "maps/train/128/",
+		generate_maps: bool = False,
 	) -> None:
 		super().__init__()
 		self.set("PROVIDE_ACTION_TARGETS", True)
@@ -55,7 +56,7 @@ class HarnessConfig(
 		self.set("PATH_MAPS", path_maps)
 		self.set("MAP_CENTER", map_center)
 		self.set("MAP_N", map_size)
-		self.set("MAP_FORCE_GENERATION", False)
+		self.set("MAP_FORCE_GENERATION", generate_maps)  # True only for throwaway map folders
 		self.set("TASK_EMBED_DIM", 16)
 
 

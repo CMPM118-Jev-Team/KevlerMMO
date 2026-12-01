@@ -16,7 +16,16 @@ questions point at (``you.health``, ``legal.move``, ``task.text``).
 
 from dataclasses import dataclass
 
+from llm_harness import constants as C
+
 DIRECTIONS = ("north", "south", "east", "west", "stay")
+# (row, col) change for each move; north is up the map
+DIRECTION_STEPS = {
+	"north": (-1, 0),
+	"south": (1, 0),
+	"east": (0, 1),
+	"west": (0, -1),
+}
 STYLES = ("melee", "range", "mage")
 
 MAP_RADIUS = 7
@@ -24,24 +33,24 @@ MAP_WIDTH = 2 * MAP_RADIUS + 1
 
 MAP_LEGEND = "@=you .=grass ~=water #=stone T=tree o=ore f=foliage ?=unknown space=out of bounds"
 
-# nmmo.lib.material indices -> one character. Keep in sync with material.py.
+# material -> one character; the ids are pinned against nmmo by the constants test
 GLYPHS = {
-	0: " ",
-	1: "~",
-	2: ".",
-	3: "%",
-	4: "f",
-	5: "#",
-	6: "s",
-	7: "o",
-	8: "u",
-	9: "T",
-	10: "F",
-	11: "C",
-	12: "w",
-	13: "h",
-	14: "~",
-	15: "F",
+	C.VOID: " ",
+	C.WATER: "~",
+	C.GRASS: ".",
+	C.SCRUB: "%",
+	C.FOLIAGE: "f",
+	C.STONE: "#",
+	C.SLAG: "s",
+	C.ORE: "o",
+	C.STUMP: "u",
+	C.TREE: "T",
+	C.FRAGMENT: "F",
+	C.CRYSTAL: "C",
+	C.WEEDS: "w",
+	C.HERB: "h",
+	C.OCEAN: "~",
+	C.FISH: "F",
 }
 
 # nmmo.systems.item.ITEM_TYPE_ID -> name. Keep in sync with item.py.
@@ -63,6 +72,8 @@ ITEM_NAMES = {
 	16: "ration",
 	17: "potion",
 }
+RATION = "ration"
+POTION = "potion"
 
 
 @dataclass(frozen=True)
@@ -82,6 +93,12 @@ class Entity:
 	food: int
 	water: int
 	item_level: int
+	# Filled by the adapter for NPCs; 0 when unknown. npc_type is constants.NPC_TYPES' key,
+	# level the highest combat skill, and dmg_out/dmg_in one hit each way right now.
+	npc_type: int = 0
+	level: int = 0
+	dmg_out: int = 0
+	dmg_in: int = 0
 
 	@property
 	def distance(self) -> int:
@@ -150,6 +167,27 @@ class Snapshot:
 	market: tuple[Listing, ...]
 	options: tuple[Option, ...]
 	history: tuple[str, ...] = ()
+
+
+def usable_items(snapshot: Snapshot) -> list[Item]:
+	"""Inventory items whose Use is on the legal menu this tick."""
+	slots = {option.args["InventoryItem"] for option in snapshot.options if option.head == "Use"}
+	return [item for item in snapshot.inventory if item.slot in slots]
+
+
+def offset_text(dr: int, dc: int) -> str:
+	return f"offset ({dr:+d},{dc:+d})"
+
+
+def describe_entity(entity: Entity) -> str:
+	"""One line naming an entity; NPCs the adapter filled also get type, level and damage."""
+	kind = C.NPC_TYPES.get(entity.npc_type)
+	name = f"{kind} npc level {entity.level}" if kind else entity.kind
+	text = (
+		f"{name} at distance {entity.distance}, {offset_text(entity.dr, entity.dc)}, "
+		f"health {entity.health}, item level {entity.item_level}"
+	)
+	return f"{text}, you deal {entity.dmg_out}, it deals {entity.dmg_in}" if kind else text
 
 
 def render_map(tiles: tuple[int, ...]) -> str:

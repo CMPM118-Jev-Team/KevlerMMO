@@ -8,6 +8,7 @@ from llm_harness.perception import (
 	Entity,
 	Listing,
 	Option,
+	describe_entity,
 	legal_view,
 	render_entities,
 	render_map,
@@ -87,6 +88,20 @@ def test_render_prompt_handles_empty_optional_sections():
 	assert "empty" in prompt
 	assert "nothing you can afford" in prompt
 	assert "Last actions:\nnone" in prompt
+
+
+def test_describe_entity_adds_type_level_and_damage_for_typed_npcs():
+	hostile = Entity(
+		5, 9, "npc", -2, 0, 40, 100, 100, 1, npc_type=3, level=4, dmg_out=12, dmg_in=64
+	)
+	assert describe_entity(hostile) == (
+		"hostile npc level 4 at distance 2, offset (-2,+0), health 40, item level 1, "
+		"you deal 12, it deals 64"
+	)
+	player = Entity(3, 7, "player", 0, 1, 90, 50, 50, 2)
+	assert (
+		describe_entity(player) == "player at distance 1, offset (+0,+1), health 90, item level 2"
+	)
 
 
 def test_snapshot_distance_is_chebyshev():

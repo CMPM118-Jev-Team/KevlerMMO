@@ -13,20 +13,17 @@ the interesting ticks: where to go, what to attack, what to trade.
 from dataclasses import dataclass, field
 
 from llm_harness.actions import fallback, option_id_for
-from llm_harness.perception import DIRECTIONS, Snapshot, to_state
+from llm_harness.perception import (
+	DIRECTION_STEPS,
+	DIRECTIONS,
+	POTION,
+	RATION,
+	Snapshot,
+	to_state,
+	usable_items,
+)
 from llm_harness.questions import ACTION_QUESTION, build_questions, compose_action
 from llm_harness.systemone import Response, SystemOneClient
-
-RATION = "ration"
-POTION = "potion"
-
-#: Direction -> (drow, dcol). Keep in sync with ``perception.DIRECTIONS``.
-DIRECTION_STEPS = {
-	"north": (-1, 0),
-	"south": (1, 0),
-	"east": (0, 1),
-	"west": (0, -1),
-}
 
 DEFAULT_FOOD_THRESHOLD = 25
 DEFAULT_WATER_THRESHOLD = 25
@@ -62,10 +59,7 @@ def survival_action(
 	appear in ``Use`` when the level and listing rules allow it, so the rules
 	never propose an action the environment would drop.
 	"""
-	use_slots = {
-		option.args["InventoryItem"] for option in snapshot.options if option.head == "Use"
-	}
-	by_name = {item.name: item for item in snapshot.inventory if item.slot in use_slots}
+	by_name = {item.name: item for item in usable_items(snapshot)}
 
 	if snapshot.food < food_threshold or snapshot.water < water_threshold:
 		ration = by_name.get(RATION)

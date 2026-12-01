@@ -19,7 +19,14 @@ parallel on the service side and one round trip covers the whole tick.
 from collections.abc import Mapping
 
 from llm_harness.actions import action_for, fallback
-from llm_harness.perception import Entity, Item, Listing, Snapshot, legal_view
+from llm_harness.perception import (
+	Entity,
+	Item,
+	Listing,
+	Snapshot,
+	describe_entity,
+	legal_view,
+)
 
 HEAD_DESCRIPTIONS = {
 	"move": "Step one tile to a neighbouring square",
@@ -307,10 +314,7 @@ def _entity_description(entities: Mapping[int, Entity], target: int) -> str:
 	entity = entities.get(target)
 	if entity is None:
 		return f"Entity at target index {target}"
-	return (
-		f"{entity.kind} at distance {entity.distance}, offset ({entity.dr:+d},{entity.dc:+d}), "
-		f"health {entity.health}, item level {entity.item_level}"
-	)
+	return describe_entity(entity)
 
 
 def _item_description(items: Mapping[int, Item], slot: int) -> str:
