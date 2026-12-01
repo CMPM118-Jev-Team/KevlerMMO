@@ -1,7 +1,7 @@
 """Build the nmmo environment the harness scripts share.
 
-Together with ``adapter`` this is the only part of ``llm_harness`` that imports
-nmmo. Keep it out of the fast test lane.
+With ``adapter`` and ``combat``, one of the modules in ``llm_harness`` that
+import nmmo. Keep it out of the fast test lane.
 
 The config reuses the maps in ``maps/train/128`` and refuses to regenerate
 them: ``MAP_FORCE_GENERATION = False`` means a missing map is an error, not a

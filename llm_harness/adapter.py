@@ -1,7 +1,7 @@
 """Extract a plain ``Snapshot`` from a live nmmo environment.
 
-This is the only module in ``llm_harness`` that imports nmmo. Keep prompt and
-action logic in the pure modules so the fast lane can test it without the
+With ``env`` and ``combat``, one of the modules in ``llm_harness`` that import
+nmmo. Keep prompt and action logic in the pure modules so the fast lane can test it without the
 simulator.
 """
 
