@@ -13,5 +13,7 @@ network:
 - ``frame``: the JSON frames the live debug view displays (pure).
 - ``debug_view``: loopback HTTP server and self-contained page for watching a
   live episode with its prompt, answer and latency.
-- ``adapter`` and ``env``: the nmmo boundary; keep them out of the fast lane.
+- ``constants``: nmmo facts as plain constants, pinned against nmmo by tests (pure).
+- ``adapter``, ``env`` and ``combat``: the nmmo boundary; keep them out of the fast
+  lane. ``combat`` previews a hit's damage without dealing it.
 """
