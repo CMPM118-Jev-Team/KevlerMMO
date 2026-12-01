@@ -7,6 +7,7 @@ No GPU, no API key and no network.
 
     python scripts/smoke_llm_env.py --show-prompt
     python scripts/smoke_llm_env.py --show-state
+    python scripts/smoke_llm_env.py --show-plans 10   # first agent's plans every 10 ticks
 """
 
 # ruff: noqa: E402  (the repo root must be on sys.path before first-party imports)
@@ -24,6 +25,7 @@ from llm_harness.actions import action_for
 from llm_harness.adapter import snapshot
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks
 from llm_harness.perception import render_prompt, to_state
+from llm_harness.plans import plans
 from llm_harness.questions import build_questions
 
 
@@ -35,6 +37,9 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--map-id", type=int, default=7)
 	parser.add_argument("--show-prompt", action="store_true")
 	parser.add_argument("--show-state", action="store_true")
+	parser.add_argument(
+		"--show-plans", type=int, default=0, metavar="N", help="first agent's plans every N ticks"
+	)
 	return parser.parse_args()
 
 
@@ -78,6 +83,10 @@ def main() -> int:
 					print(json.dumps(to_state(snap), indent=2))
 					print(json.dumps(build_questions(snap), indent=2))
 				printed = True
+			if args.show_plans and agent_id == alive[0] and ticks % args.show_plans == 0:
+				print(f"tick {ticks}, agent {agent_id}:")
+				for plan in plans(snap):
+					print(f"  {plan.plan_id:<12} {plan.desc}")
 			actions[agent_id] = action_for(rng.choice(snap.options)) if snap.options else {}
 
 		obs, rewards, terminated, truncated, _info = env.step(actions)

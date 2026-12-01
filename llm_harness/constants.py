@@ -6,7 +6,7 @@ version bump that changes one fails the fast gate instead of drifting silently.
 
 Values the harness already defines stay where they are: ``perception.DIRECTIONS``,
 ``perception.STYLES``, ``perception.MAP_RADIUS`` (the vision radius),
-``perception.ITEM_NAMES`` and ``policy.DIRECTION_STEPS``.
+``perception.ITEM_NAMES`` and ``perception.DIRECTION_STEPS``.
 """
 
 # nmmo.lib.material: each material's ``index``
@@ -27,9 +27,3 @@ STARVE_DAMAGE = 10
 
 # nmmo.entity.npc: the npc_type each NPC class passes to NPC.__init__
 NPC_TYPES = {1: "passive", 2: "neutral", 3: "hostile"}
-
-
-def consumable_restore(level: int) -> int:
-	"""PROFESSION_CONSUMABLE_RESTORE: food and water from a ration, or health from a
-	potion, of this level."""
-	return 50 + 5 * level
