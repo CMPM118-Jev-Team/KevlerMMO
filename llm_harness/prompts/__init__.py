@@ -6,7 +6,7 @@ personality, plug into the same interfaces without changing the policy.
 """
 
 from llm_harness.prompts.context import PromptContext
-from llm_harness.prompts.questions import QuestionBuilder
+from llm_harness.prompts.questions import ActionQuestionBuilder, QuestionBuilder
 from llm_harness.prompts.renderers import StateRenderer
 from llm_harness.prompts.strategies import (
 	ContextEnricher,
@@ -19,6 +19,7 @@ from llm_harness.prompts.strategies import (
 )
 
 __all__ = [
+	"ActionQuestionBuilder",
 	"ContextEnricher",
 	"PromptBundle",
 	"PromptContext",

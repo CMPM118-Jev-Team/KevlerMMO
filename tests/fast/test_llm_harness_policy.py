@@ -144,8 +144,10 @@ def test_a_selected_strategy_enriches_the_bundle():
 		def enrich(self, context: PromptContext, snapshot) -> None:
 			context.merge("marker", snapshot.tick)
 
-	strategy = PromptStrategy("marked", JsonStateRenderer(), PlanQuestionBuilder(), (Marker(),))
-	decision = SystemOnePolicy(StubClient("drink"), strategy=strategy).act(view(10))
+	strategy = PromptStrategy(
+		"marked", JsonStateRenderer(), {"plan": PlanQuestionBuilder()}, (Marker(),)
+	)
+	decision = SystemOnePolicy(StubClient("drink"), prompt_strategy=strategy).act(view(10))
 
 	assert decision.bundle is not None
 	assert decision.bundle.name == "marked"

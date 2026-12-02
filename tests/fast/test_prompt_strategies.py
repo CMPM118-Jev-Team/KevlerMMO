@@ -39,8 +39,8 @@ def test_variants_come_from_the_same_facts():
 	snapshot = make_snapshot()
 	menu = plans(snapshot)
 	strategies = [
-		PromptStrategy("one", JsonStateRenderer(), PlanQuestionBuilder()),
-		PromptStrategy("two", JsonStateRenderer(), PlanQuestionBuilder()),
+		PromptStrategy("one", JsonStateRenderer(), {"plan": PlanQuestionBuilder()}),
+		PromptStrategy("two", JsonStateRenderer(), {"plan": PlanQuestionBuilder()}),
 	]
 
 	variants = build_variants(snapshot, menu, strategies)
@@ -51,7 +51,7 @@ def test_variants_come_from_the_same_facts():
 
 
 def test_get_accepts_a_name_or_a_strategy():
-	strategy = PromptStrategy("inline", JsonStateRenderer(), PlanQuestionBuilder())
+	strategy = PromptStrategy("inline", JsonStateRenderer(), {"plan": PlanQuestionBuilder()})
 
 	assert get("full-json").name == "full-json"
 	assert get(strategy) is strategy

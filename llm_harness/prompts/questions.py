@@ -1,15 +1,27 @@
-"""Ways of building the typed questions for one agent-tick."""
+"""Ways of building the typed questions for one agent-tick.
 
+A prompt strategy owns presentation, so it holds one builder per decision
+question kind. ``plan`` is the existing multi-tick choice; ``action`` is the
+per-tick legal-action battery in ``llm_harness.questions``, used by direct
+control. Adding a compressed wording means adding builders here, without
+touching a decision strategy.
+"""
+
+from dataclasses import replace
 from typing import Protocol
 
+from llm_harness.perception import Snapshot
 from llm_harness.plans import PLAN_QUESTION, Plan, plan_question
 from llm_harness.prompts.context import PromptContext
+from llm_harness.questions import build_questions
 
 
 class QuestionBuilder(Protocol):
-	"""Build the question map for one plan menu."""
+	"""Build the question map for one menu and question kind."""
 
-	def build(self, menu: tuple[Plan, ...], context: PromptContext) -> dict[str, dict]:
+	def build(
+		self, menu: tuple, context: PromptContext, snapshot: Snapshot | None = None
+	) -> dict[str, dict]:
 		"""Return named System One questions."""
 		...
 
@@ -17,6 +29,20 @@ class QuestionBuilder(Protocol):
 class PlanQuestionBuilder:
 	"""The current plan-choice question, with the full plan descriptions."""
 
-	def build(self, menu: tuple[Plan, ...], context: PromptContext) -> dict[str, dict]:
+	def build(
+		self, menu: tuple[Plan, ...], context: PromptContext, snapshot: Snapshot | None = None
+	) -> dict[str, dict]:
 		"""Return the single plan question for ``menu``."""
 		return {PLAN_QUESTION: plan_question(menu)}
+
+
+class ActionQuestionBuilder:
+	"""The per-tick action battery over a legal-option menu."""
+
+	def build(
+		self, menu: tuple, context: PromptContext, snapshot: Snapshot | None = None
+	) -> dict[str, dict]:
+		"""Return the action questions for ``menu``, using the current snapshot."""
+		if snapshot is None:
+			raise ValueError("ActionQuestionBuilder needs the snapshot")
+		return build_questions(replace(snapshot, options=tuple(menu)))

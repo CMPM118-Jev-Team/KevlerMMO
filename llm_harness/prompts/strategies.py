@@ -1,19 +1,22 @@
 """Composable prompt strategies.
 
-A strategy is data: a state renderer, a question builder and an ordered tuple of
-enrichers. ``build_variants`` produces two or more prompts from the same
-``Snapshot``, which is the seam future ASCII/compressed strategies and context
-distillation will use. This module is pure: no nmmo, model or network imports.
+A strategy is data: a state renderer, question builders keyed by decision kind,
+and an ordered tuple of enrichers. ``build_variants`` produces two or more
+prompts from the same ``Snapshot``, the seam future ASCII/compressed wording
+will use. This module is pure: no nmmo, model or network imports.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from llm_harness.perception import Snapshot
-from llm_harness.plans import Plan
 from llm_harness.prompts.context import PromptContext
-from llm_harness.prompts.questions import PlanQuestionBuilder, QuestionBuilder
+from llm_harness.prompts.questions import (
+	ActionQuestionBuilder,
+	PlanQuestionBuilder,
+	QuestionBuilder,
+)
 from llm_harness.prompts.renderers import JsonStateRenderer, StateRenderer
 from llm_harness.prompts.sections import facts_from_snapshot
 from llm_harness.prompts.token_budget import estimate_tokens
@@ -39,18 +42,23 @@ class ContextEnricher(Protocol):
 
 @dataclass(frozen=True)
 class PromptStrategy:
-	"""One named way of turning a snapshot and a plan menu into a prompt."""
+	"""One named way of presenting a decision as a System One request.
+
+	Question builders are keyed by the decision strategy's question kind, so a
+	single prompt strategy can serve both plan and direct control.
+	"""
 
 	name: str
 	state_renderer: StateRenderer
-	question_builder: QuestionBuilder
+	question_builders: Mapping[str, QuestionBuilder]
 	enrichers: tuple[ContextEnricher, ...] = ()
 
 	def build(
 		self,
 		snapshot: Snapshot,
-		menu: tuple[Plan, ...],
+		menu: tuple,
 		*,
+		kind: str = "plan",
 		entity_limit: int = 20,
 		trigger: str | None = None,
 		current_plan_desc: str | None = None,
@@ -62,7 +70,13 @@ class PromptStrategy:
 		state = self.state_renderer.render(context)
 		if trigger is not None:
 			state["plan"] = {"asked_because": trigger, "current": current_plan_desc}
-		questions = self.question_builder.build(menu, context)
+		builder = self.question_builders.get(kind)
+		if builder is None:
+			raise KeyError(
+				f"prompt strategy {self.name!r} has no question builder for {kind!r}; "
+				f"supported: {sorted(self.question_builders)}"
+			)
+		questions = builder.build(menu, context, snapshot)
 		return PromptBundle(self.name, state, questions, estimate_tokens(state, questions))
 
 
@@ -86,17 +100,19 @@ def get(name: str | PromptStrategy) -> PromptStrategy:
 
 def build(
 	snapshot: Snapshot,
-	menu: tuple[Plan, ...],
+	menu: tuple,
 	*,
 	strategy: str | PromptStrategy = "full-json",
+	kind: str = "plan",
 	entity_limit: int = 20,
 	trigger: str | None = None,
 	current_plan_desc: str | None = None,
 ) -> PromptBundle:
-	"""Build one prompt with the named strategy."""
+	"""Build one prompt with the named strategy and question kind."""
 	return get(strategy).build(
 		snapshot,
 		menu,
+		kind=kind,
 		entity_limit=entity_limit,
 		trigger=trigger,
 		current_plan_desc=current_plan_desc,
@@ -105,7 +121,7 @@ def build(
 
 def build_variants(
 	snapshot: Snapshot,
-	menu: tuple[Plan, ...],
+	menu: tuple,
 	names: Sequence[str | PromptStrategy],
 	**kwargs,
 ) -> dict[str, PromptBundle]:
@@ -117,4 +133,10 @@ def build_variants(
 	return out
 
 
-register(PromptStrategy("full-json", JsonStateRenderer(), PlanQuestionBuilder()))
+register(
+	PromptStrategy(
+		"full-json",
+		JsonStateRenderer(),
+		{"plan": PlanQuestionBuilder(), "action": ActionQuestionBuilder()},
+	)
+)

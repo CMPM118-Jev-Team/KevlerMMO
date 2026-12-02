@@ -26,7 +26,7 @@ class FakePersonality:
 def test_one_enricher_adds_a_section_without_changing_questions():
 	snapshot = make_snapshot()
 	strategy = PromptStrategy(
-		"with-memory", JsonStateRenderer(), PlanQuestionBuilder(), (FakeMemory(),)
+		"with-memory", JsonStateRenderer(), {"plan": PlanQuestionBuilder()}, (FakeMemory(),)
 	)
 
 	bundle = build(snapshot, plans(snapshot), strategy=strategy)
@@ -38,7 +38,10 @@ def test_one_enricher_adds_a_section_without_changing_questions():
 def test_enrichers_run_in_declared_order():
 	snapshot = make_snapshot()
 	strategy = PromptStrategy(
-		"both", JsonStateRenderer(), PlanQuestionBuilder(), (FakeMemory(), FakePersonality())
+		"both",
+		JsonStateRenderer(),
+		{"plan": PlanQuestionBuilder()},
+		(FakeMemory(), FakePersonality()),
 	)
 
 	bundle = build(snapshot, plans(snapshot), strategy=strategy)
