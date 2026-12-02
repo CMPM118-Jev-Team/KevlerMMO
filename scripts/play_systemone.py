@@ -40,7 +40,8 @@ from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.questions import build_questions
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
 from memory_layer import AgentMemory, MemoryConfig
-from memory_layer.backend import ChatBackend
+from memory_layer.backend import ChatBackend, HttpEmbedder
+from memory_layer.debug_log import MemoryDebugLog
 from memory_layer.embed import FakeEmbedder
 
 
@@ -137,6 +138,17 @@ def parse_args() -> argparse.Namespace:
 		choices=["openai", "anthropic", "fake"],
 		default="anthropic",
 	)
+	parser.add_argument(
+		"--memory-embed",
+		choices=["fake", "ollama"],
+		default="fake",
+		help="embedding backend for insight retrieval",
+	)
+	parser.add_argument(
+		"--memory-debug",
+		action="store_true",
+		help="write observations/insight prompts/tags under runs/memory-<stamp>/",
+	)
 	return parser.parse_args()
 
 
@@ -160,7 +172,7 @@ def percentile(values: list[float], fraction: float) -> float:
 	return ordered[min(len(ordered) - 1, int(fraction * (len(ordered) - 1)))]
 
 
-def make_memory_helpers(args, client):
+def make_memory_helpers(args, client, debug_log=None):
 	"""Return (memories, make_policy) when memory flags are on, else ({}, None)."""
 	if args.memory_recall <= 0 and not args.memory_insights:
 		return {}, None
@@ -178,11 +190,12 @@ def make_memory_helpers(args, client):
 				int(agent_id),
 				AgentMemory(
 					config=memory_cfg,
-					embedder=FakeEmbedder(),
+					embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
 					chat=memory_chat,
 					score_importance=args.memory_insight_importance,
 					system_one_client=None if args.dry_run else client,
 					name=f"agent-{agent_id}",
+					debug_log=debug_log,
 				),
 			)
 			mem.ingest_state(state)
@@ -222,7 +235,11 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
-	memories, make_policy = make_memory_helpers(args, client)
+	memory_debug = None
+	if args.memory_debug:
+		memory_debug = MemoryDebugLog(REPO_ROOT)
+		print(f"memory debug: {memory_debug.path}", flush=True)
+	memories, make_policy = make_memory_helpers(args, client, debug_log=memory_debug)
 	policy = SystemOnePolicy(client, use_rules=not args.no_rules)
 
 	out_path = Path(args.out) if args.out else default_out()

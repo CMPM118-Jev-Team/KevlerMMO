@@ -32,6 +32,7 @@ class AgentMemory:
 	chat: ChatBackend | None = None
 	score_importance: bool = False
 	system_one_client: Any = None
+	debug_log: Any = None
 
 	def ingest_state(self, state: dict[str, Any]) -> list[str]:
 		"""Diff against the previous state and append observations.
@@ -43,6 +44,8 @@ class AgentMemory:
 		lines = observations_from_states(self.previous_state, state)
 		for line in lines:
 			self.store.add_observation(line, tick=tick, tags=("nmmo",))
+		if self.debug_log is not None:
+			self.debug_log.log_observations(agent=self.name, tick=tick, lines=lines)
 		self.previous_state = state
 		return lines
 
@@ -65,6 +68,17 @@ class AgentMemory:
 		parsed = parse_insights(result.text)
 		texts = [row["text"] for row in parsed]
 		if not texts:
+			if self.debug_log is not None:
+				self.debug_log.log_insight_job(
+					agent=self.name,
+					tick=float(bundle[-1].t),
+					system=system,
+					user=user,
+					raw=result.text,
+					parsed=[],
+					source_ids=source_ids,
+					usage=result.usage,
+				)
 			return []
 		importances = [self.config.default_importance] * len(texts)
 		if self.score_importance and self.system_one_client is not None:
@@ -79,11 +93,23 @@ class AgentMemory:
 			importances = apply_importance_scores(response.answers, len(texts))
 		vectors = self.embedder.embed(texts)
 		tick = float(bundle[-1].t)
-		for text, emb, imp in zip(texts, vectors, importances, strict=True):
+		for text_line, emb, imp in zip(texts, vectors, importances, strict=True):
 			self.store.add_insight(
-				text, tick=tick, embedding=emb, source_ids=source_ids, importance=imp
+				text_line, tick=tick, embedding=emb, source_ids=source_ids, importance=imp
 			)
 		self.store.mark_reflected(source_ids)
+		if self.debug_log is not None:
+			self.debug_log.log_insight_job(
+				agent=self.name,
+				tick=tick,
+				system=system,
+				user=user,
+				raw=result.text,
+				parsed=texts,
+				source_ids=source_ids,
+				usage=result.usage,
+				importances=importances,
+			)
 		return texts
 
 	def enrich(
@@ -98,7 +124,7 @@ class AgentMemory:
 		query_embedding = None
 		if query_text:
 			query_embedding = self.embedder.embed([query_text])[0]
-		return tag_state(
+		out = tag_state(
 			state,
 			self.store,
 			recall=recall,
@@ -106,6 +132,14 @@ class AgentMemory:
 			decisions=self.decisions,
 			decision_recall=decision_recall,
 		)
+		if self.debug_log is not None:
+			self.debug_log.log_tag(
+				agent=self.name,
+				tick=float(state.get("tick", 0)),
+				query=query_text,
+				memory=out.get("memory"),
+			)
+		return out
 
 	def record_decision(self, option_id: str | None, reward: float = 0.0) -> None:
 		"""Append a short decision line for later insight context / decision_recall."""
@@ -113,3 +147,7 @@ class AgentMemory:
 			return
 		tick = (self.previous_state or {}).get("tick", "?")
 		self.decisions.append(f"tick {tick}: {option_id} -> {reward:+.2f}")
+		if self.debug_log is not None:
+			self.debug_log.log_decision(
+				agent=self.name, tick=tick, option_id=option_id, reward=reward
+			)
