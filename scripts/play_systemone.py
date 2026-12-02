@@ -33,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
 from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
+from llm_harness.decision_log import decision_log_row
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
 from llm_harness.perception import to_state
@@ -43,6 +44,7 @@ from memory_layer import AgentMemory, MemoryConfig
 from memory_layer.backend import ChatBackend, HttpEmbedder
 from memory_layer.debug_log import MemoryDebugLog
 from memory_layer.embed import FakeEmbedder
+from memory_layer.usage import UsageTotals, estimate_usd
 
 
 class FakeClient:
@@ -93,6 +95,11 @@ def parse_args() -> argparse.Namespace:
 	)
 	parser.add_argument(
 		"--out", default=None, help="JSONL log path; default runs/systemone-<ts>.jsonl"
+	)
+	parser.add_argument(
+		"--log-jev",
+		action="store_true",
+		help="include state, questions, and answers (with confidences) in the JSONL log",
 	)
 	parser.add_argument("--dry-run", action="store_true", help="no API call, no key needed")
 	parser.add_argument("--no-rules", action="store_true", help="disable the survival rules")
@@ -149,6 +156,30 @@ def parse_args() -> argparse.Namespace:
 		action="store_true",
 		help="write observations/insight prompts/tags under runs/memory-<stamp>/",
 	)
+	parser.add_argument(
+		"--memory-input-price-per-million",
+		type=float,
+		default=0.10,
+		help="USD per million insight-chat input tokens (Haiku 5.5 ≤100k)",
+	)
+	parser.add_argument(
+		"--memory-output-price-per-million",
+		type=float,
+		default=0.50,
+		help="USD per million insight-chat output tokens (Haiku 5.5 ≤100k)",
+	)
+	parser.add_argument(
+		"--memory-cache-write-multiplier",
+		type=float,
+		default=1.25,
+		help="price multiplier for cache_creation_input_tokens (Anthropic 5m ephemeral)",
+	)
+	parser.add_argument(
+		"--memory-cache-read-multiplier",
+		type=float,
+		default=0.1,
+		help="price multiplier for cache_read_input_tokens",
+	)
 	return parser.parse_args()
 
 
@@ -170,6 +201,30 @@ def percentile(values: list[float], fraction: float) -> float:
 		return 0.0
 	ordered = sorted(values)
 	return ordered[min(len(ordered) - 1, int(fraction * (len(ordered) - 1)))]
+
+
+def print_memory_chat_cost(memories: dict, args) -> None:
+	"""Print insight-chat token totals and estimated USD, if any jobs ran."""
+	memory_usage = UsageTotals()
+	for mem in memories.values():
+		memory_usage = memory_usage.add(mem.chat_usage)
+	if not memory_usage.jobs:
+		return
+	memory_cost = estimate_usd(
+		memory_usage,
+		input_per_m=args.memory_input_price_per_million,
+		output_per_m=args.memory_output_price_per_million,
+		cache_write_mult=args.memory_cache_write_multiplier,
+		cache_read_mult=args.memory_cache_read_multiplier,
+	)
+	print(
+		f"memory chat: {memory_usage.jobs} jobs, "
+		f"input {memory_usage.input_tokens:,}, "
+		f"cache_write {memory_usage.cache_creation_input_tokens:,}, "
+		f"cache_read {memory_usage.cache_read_input_tokens:,}, "
+		f"output {memory_usage.output_tokens:,}, "
+		f"estimated cost ${memory_cost:.4f}"
+	)
 
 
 def make_memory_helpers(args, client, debug_log=None):
@@ -307,21 +362,14 @@ def main() -> int:
 				truncations += int(bool(truncated.get(agent_id)))
 				out.write(
 					json.dumps(
-						{
-							"tick": ticks,
-							"agent": int(agent_id),
-							"source": decision.source,
-							"option": decision.option_id,
-							"action": decision.action,
-							"confidence": decision.confidence,
-							"model": response.model if response else None,
-							"input_tokens": response.input_tokens if response else 0,
-							"output_tokens": response.output_tokens if response else 0,
-							"latency_ms": round(response.latency_ms, 1) if response else None,
-							"reward": round(float(rewards.get(agent_id, 0.0)), 4),
-							"terminated": bool(terminated.get(agent_id)),
-							"error": decision.error,
-						}
+						decision_log_row(
+							tick=ticks,
+							agent_id=int(agent_id),
+							decision=decision,
+							reward=rewards.get(agent_id, 0.0),
+							terminated=bool(terminated.get(agent_id)),
+							log_jev=args.log_jev,
+						)
 					)
 					+ "\n"
 				)
@@ -343,6 +391,7 @@ def main() -> int:
 		f"calls {calls}, input tokens {input_tokens:,}, output tokens {output_tokens:,}, "
 		f"estimated input cost ${cost:.4f}"
 	)
+	print_memory_chat_cost(memories, args)
 	if latencies:
 		print(
 			f"latency p50 {median(latencies):.0f} ms, p95 {percentile(latencies, 0.95):.0f} ms, "
