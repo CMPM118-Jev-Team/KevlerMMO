@@ -12,8 +12,9 @@ plans Jev chooses like any other.
 from dataclasses import dataclass, field
 
 from llm_harness.actions import fallback, option_id_for
-from llm_harness.perception import Snapshot, to_state
-from llm_harness.plans import PLAN_QUESTION, WAIT, plan_question, plans
+from llm_harness.perception import Snapshot
+from llm_harness.plans import PLAN_QUESTION, WAIT, plans
+from llm_harness.prompts import PromptBundle, PromptStrategy, build
 from llm_harness.runner import Step, next_step
 from llm_harness.systemone import Response, SystemOneClient
 
@@ -35,6 +36,7 @@ class Decision:
 	error: str | None = None
 	plan_id: str | None = None
 	trigger: str | None = None
+	bundle: PromptBundle | None = None
 
 
 @dataclass
@@ -58,10 +60,12 @@ class SystemOnePolicy:
 		*,
 		entity_limit: int = 20,
 		interval: int = INTERVAL,
+		strategy: str | PromptStrategy = "full-json",
 	) -> None:
 		self.client = client
 		self.entity_limit = entity_limit
 		self.interval = interval
+		self.strategy = strategy
 		self.agents: dict[int, _Agent] = {}
 
 	def act(self, snapshot: Snapshot) -> Decision:
@@ -100,8 +104,15 @@ class SystemOnePolicy:
 
 	def _ask(self, snapshot: Snapshot, me: _Agent, trigger: str) -> Decision:
 		menu = plans(snapshot)
-		state = to_state(snapshot, entity_limit=self.entity_limit)
-		state["plan"] = {"asked_because": trigger, "current": me.plan_desc}
+		bundle = build(
+			snapshot,
+			menu,
+			strategy=self.strategy,
+			entity_limit=self.entity_limit,
+			trigger=trigger,
+			current_plan_desc=me.plan_desc,
+		)
+		state, questions = bundle.state, bundle.questions
 		if not menu:  # nothing to choose: stay, and look again next tick at no cost
 			action = fallback(snapshot.options)
 			return Decision(
@@ -109,7 +120,6 @@ class SystemOnePolicy:
 			)
 		if self.client is None:
 			raise RuntimeError("SystemOnePolicy needs a client when there are plans to choose")
-		questions = {PLAN_QUESTION: plan_question(menu)}
 		response = self.client.system_one(state, questions)
 		choice = response.choice(PLAN_QUESTION)
 		chosen = questions[PLAN_QUESTION]["criteria"]
@@ -117,6 +127,7 @@ class SystemOnePolicy:
 			"response": response,
 			"state": state,
 			"questions": questions,
+			"bundle": bundle,
 			"confidence": response.confidence(PLAN_QUESTION),
 		}
 		if choice not in chosen:

@@ -46,6 +46,7 @@ FRAME_KEYS = frozenset(
 		"reward",
 		"source",
 		"state",
+		"strategy",
 		"task",
 		"tick",
 		"trigger",
@@ -62,8 +63,13 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 	so the page does not imply the model saw something it did not.
 	"""
 	response = decision.response
-	state = decision.state or to_state(snapshot)
-	questions = decision.questions or {PLAN_QUESTION: plan_question(plans(snapshot))}
+	bundle = decision.bundle
+	state = bundle.state if bundle else (decision.state or to_state(snapshot))
+	questions = (
+		bundle.questions
+		if bundle
+		else (decision.questions or {PLAN_QUESTION: plan_question(plans(snapshot))})
+	)
 	return {
 		"tick": snapshot.tick,
 		"horizon": snapshot.horizon,
@@ -101,6 +107,7 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 		"output_tokens": response.output_tokens if response else 0,
 		"state": state,
 		"questions": questions,
+		"strategy": bundle.name if bundle else None,
 		"request_sent": response is not None,
 	}
 

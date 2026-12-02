@@ -35,9 +35,9 @@ from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
-from llm_harness.perception import to_state
-from llm_harness.plans import PLAN_QUESTION, plan_question, plans
+from llm_harness.plans import plans
 from llm_harness.policy import Decision, SystemOnePolicy
+from llm_harness.prompts import build
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
 
 
@@ -79,6 +79,7 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--map-id", type=int, default=7)
 	parser.add_argument("--task-text", default=DEFAULT_TASK_TEXT)
 	parser.add_argument("--model", default=DEFAULT_MODEL)
+	parser.add_argument("--prompt-strategy", default="full-json")
 	parser.add_argument("--retries", type=int, default=3)
 	parser.add_argument("--concurrency", type=int, default=8)
 	parser.add_argument(
@@ -147,7 +148,7 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
-	policy = SystemOnePolicy(client)
+	policy = SystemOnePolicy(client, strategy=args.prompt_strategy)
 
 	out_path = Path(args.out) if args.out else default_out()
 	out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -180,8 +181,9 @@ def main() -> int:
 
 			snaps = [snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive]
 			if args.show_state and not shown:
-				print(json.dumps(to_state(snaps[0]), indent=2))
-				print(json.dumps({PLAN_QUESTION: plan_question(plans(snaps[0]))}, indent=2))
+				preview = build(snaps[0], plans(snaps[0]), strategy=args.prompt_strategy)
+				print(json.dumps(preview.state, indent=2))
+				print(json.dumps(preview.questions, indent=2))
 				shown = True
 
 			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
@@ -221,6 +223,12 @@ def main() -> int:
 							"reward": round(float(rewards.get(agent_id, 0.0)), 4),
 							"terminated": bool(terminated.get(agent_id)),
 							"error": decision.error,
+							"strategy": decision.bundle.name if decision.bundle else None,
+							"state": decision.bundle.state if decision.bundle else None,
+							"questions": decision.bundle.questions if decision.bundle else None,
+							"token_estimate": (
+								decision.bundle.token_estimate if decision.bundle else None
+							),
 						}
 					)
 					+ "\n"
