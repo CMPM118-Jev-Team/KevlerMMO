@@ -58,7 +58,7 @@ Contents:
 | `curriculum_generation`  | Task encoder, sampler, manual curricula                                                                | nothing first-party                                                      |
 | `neurips23_evaluation`   | Held-out task definitions                                                                              | `curriculum_generation`                                                  |
 | `analysis`               | Offline result processing                                                                              | `evaluate`, `train`, `train_helper`                                      |
-| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
+| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
 | `train`                  | Training entry point                                                                                   | `reinforcement_learning`, `train_helper`, `config_utils`, `torch_compat` |
 | `train_helper`           | Replay and training helpers                                                                            | `reinforcement_learning`                                                 |
 | `evaluate`               | Evaluation entry point                                                                                 | `agent_zoo`, `reinforcement_learning`, `train`, `torch_compat`           |
@@ -656,6 +656,22 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
   defaults < agent < debug; missing agent raises `KeyError`.
 - `torch_compat.py` — on import, `torch.load = partial(torch.load, weights_only=False)`.
 - `sitecustomize.py` — installs `rich.traceback` on interpreter startup.
+
+### 5.11 `llm_harness/prompts/` (prompt strategies)
+
+Pure, nmmo-free prompt generation. `perception.to_state` remains the canonical
+full JSON state; `sections.facts_from_snapshot` wraps it in a `PromptContext`
+that enrichers may extend. A `PromptStrategy` pairs a `StateRenderer` with a
+`QuestionBuilder` and an ordered tuple of `ContextEnricher`s, and `build()`
+returns a `PromptBundle(state, questions, name, token_estimate)`.
+
+- `full-json` is the registered default and reproduces the existing request
+  exactly; `build_variants()` makes several views of one `Snapshot`.
+- Teammates add memories or personality by implementing `ContextEnricher`;
+  `llm_harness` never imports their modules.
+- `SystemOnePolicy(strategy=...)` selects a strategy, `play_systemone.py` has
+  `--prompt-strategy`, and both the JSONL log and debug frame record the exact
+  bundle that was sent.
 
 ---
 

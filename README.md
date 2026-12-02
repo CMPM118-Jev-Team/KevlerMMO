@@ -90,6 +90,9 @@ prompt loop:
   with retries and usage accounting. No new dependency.
 - `llm_harness/policy.py` — Jev picks a plan and `runner.py` carries it out;
   Jev is asked again when it ends, on damage, or after 10 ticks on one plan.
+- `llm_harness/prompts/` — composable prompt strategies. The `full-json`
+  strategy sends today's exact request; new views and enrichers (memories,
+  personality) plug in without changing the policy.
 - `llm_harness/adapter.py`, `llm_harness/env.py` — the nmmo boundary.
 
 The API key is read from `TYPESAFE_API_KEY`. It is never logged.
@@ -102,9 +105,13 @@ python scripts/play_systemone.py --agents 8 --ticks 100
 
 An agent is asked only when its plan needs a new choice; agents are queried
 concurrently. Every agent-tick is written to `runs/systemone-<timestamp>.jsonl`
-with the action, the plan, why Jev was asked, the answer confidence, the reward
-and the token counts. The run ends with calls, tokens, an estimated cost and
-p50/p95 latency.
+with the action, the plan, why Jev was asked, the answer confidence, the reward,
+the token counts and, on model-asked ticks, the exact `state`, `questions` and
+prompt `strategy` that were sent. The run ends with calls, tokens, an estimated
+cost and p50/p95 latency.
+
+`--prompt-strategy full-json` is the default. It is the seam for generating
+several prompt views from the same observation in later experiments.
 
 No API and no key are needed to exercise the plumbing:
 
