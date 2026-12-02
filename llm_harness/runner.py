@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from llm_harness.actions import action_for, fallback, option_id_for
 from llm_harness.paths import first_step, step_away
 from llm_harness.perception import Option, Snapshot
-from llm_harness.plans import FLEE_RADIUS, plans
+from llm_harness.plans import FLEE_RADIUS, ONE_TICK, plans
 
 WEAPON_STYLES = {"bow": "range", "wand": "mage"}  # anything else, or bare hands, is melee
 
@@ -31,7 +31,7 @@ def next_step(snapshot: Snapshot, plan_id: str) -> Step | None:
 	if plan is None:
 		return None
 	menu = {option.option_id: option for option in snapshot.options}
-	if plan.kind == "use":
+	if plan.kind in ONE_TICK:
 		return _step(menu.get(plan_id), snapshot, finished=True)
 	if plan.kind == "flee":
 		threat = next(e for e in snapshot.entities if e.kind == "npc" and e.distance <= FLEE_RADIUS)

@@ -1,8 +1,8 @@
 from llm_harness_fixtures import make_snapshot, make_tiles
 
 from llm_harness.constants import FISH, FOLIAGE, ORE, STONE, WATER
-from llm_harness.perception import DIRECTIONS, Entity, Item, Option
-from llm_harness.plans import plans
+from llm_harness.perception import DIRECTIONS, Entity, Item, Listing, Option
+from llm_harness.plans import plan_question, plans
 
 MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
 
@@ -86,3 +86,37 @@ def test_items_follow_the_legal_use_options():
 	assert got["use:0"].desc == "Eat the ration level 1"
 	assert "use:1" not in got  # equipped spear: Use would take it off
 	assert "use:2" not in got  # the potion has no legal Use this tick
+
+
+def test_market_give_and_destroy_options_become_one_tick_plans():
+	options = (
+		Option("sell:0:10", "Sell", {"InventoryItem": 0, "Price": 9}),
+		Option("buy:4", "Buy", {"MarketItem": 4}),
+		Option("give:0:3", "Give", {"InventoryItem": 0, "Target": 3}),
+		Option("give_gold:3:1", "GiveGold", {"Price": 0, "Target": 3}),
+		Option("destroy:0", "Destroy", {"InventoryItem": 0}),
+	)
+	friend = Entity(3, 7, "player", 0, 2, 90, 50, 50, 2)
+	got = by_id(
+		quiet(
+			inventory=(Item(0, 5, 1, 1, False),),
+			market=(Listing(4, 16, 2, 6),),
+			entities=(friend,),
+			options=options,
+		)
+	)
+	assert got["sell:0:10"].desc == "Sell the spear level 1 for 10 gold"
+	assert got["buy:4"].desc == "Buy the ration level 2 for 6 gold"
+	assert got["give:0:3"].desc == "Give the spear level 1 to the player at distance 2"
+	assert got["give_gold:3:1"].desc == "Give 1 gold to the player at distance 2"
+	assert got["destroy:0"].desc == "Destroy the spear level 1"
+	assert {p.kind for p in got.values()} == {"trade"}
+
+
+def test_the_plan_question_offers_every_plan_and_waiting():
+	question = plan_question(plans(quiet(tiles=make_tiles({(0, -2): WATER}))))
+	assert question["type"] == "choice"
+	assert question["criteria"] == {
+		"drink": "Drink at water: 1 step, offset (+0,-1)",
+		"stay": "Wait here until something changes",
+	}

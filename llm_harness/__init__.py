@@ -9,7 +9,8 @@ network:
 - ``questions``: builds the question battery from the legal menu, and composes
   the answers back into an action (pure).
 - ``systemone``: stdlib HTTP client for TypeSafe's ``/v1/systemone``.
-- ``policy``: one model request per tick, with no automatic survival rules.
+- ``plans``, ``paths``, ``runner``: the plan menu, walking in view, and carrying a plan out (pure).
+- ``policy``: Jev chooses a plan when something changes; the runner follows it between.
 - ``frame``: the JSON frames the live debug view displays (pure).
 - ``debug_view``: loopback HTTP server and self-contained page for watching a
   live episode with its prompt, answer and latency.

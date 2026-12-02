@@ -68,3 +68,12 @@ def test_using_an_item_takes_one_tick():
 	)
 	step = next_step(snapshot, "use:2")
 	assert step.action == {"Use": {"InventoryItem": 2}} and step.finished
+
+
+def test_a_trade_takes_one_tick():
+	snapshot = quiet(
+		inventory=(Item(0, 5, 1, 1, False),),
+		options=(*MOVES, Option("destroy:0", "Destroy", {"InventoryItem": 0})),
+	)
+	step = next_step(snapshot, "destroy:0")
+	assert step.action == {"Destroy": {"InventoryItem": 0}} and step.finished
