@@ -13,8 +13,6 @@ from llm_harness.paths import first_step, step_away
 from llm_harness.perception import Option, Snapshot
 from llm_harness.plans import FLEE_RADIUS, ONE_TICK, plans
 
-WEAPON_STYLES = {"bow": "range", "wand": "mage"}  # anything else, or bare hands, is melee
-
 
 @dataclass(frozen=True)
 class Step:
@@ -44,14 +42,11 @@ def next_step(snapshot: Snapshot, plan_id: str) -> Step | None:
 
 
 def _attack_option(snapshot: Snapshot, plan_id: str) -> Option | None:
-	"""Attack the plan's creature with the equipped weapon's style, else any legal style."""
+	"""Attack the plan's creature with the held weapon's style, else any legal style."""
 	entity_id = int(plan_id.split(":")[1])
 	npc = next(e for e in snapshot.entities if e.entity_id == entity_id)
-	weapon = next(
-		(i.name for i in snapshot.inventory if i.equipped and i.name in WEAPON_STYLES), ""
-	)
 	attacks = [o for o in snapshot.options if o.head == "Attack" and o.args["Target"] == npc.index]
-	preferred = f"attack:{npc.index}:{WEAPON_STYLES.get(weapon, 'melee')}"
+	preferred = f"attack:{npc.index}:{snapshot.held_style}"
 	return next((o for o in attacks if o.option_id == preferred), attacks[0] if attacks else None)
 
 

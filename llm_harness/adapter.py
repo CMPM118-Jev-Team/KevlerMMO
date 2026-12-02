@@ -43,6 +43,8 @@ def snapshot(
 		raise ValueError(f"agent {agent_id} is not in its own observation; it is probably dead")
 
 	agent_obs = observations[agent_id]
+	me_live = env.realm.players.get(int(me.id))
+	held = _held_style(me_live.equipment.held.item) if me_live else "melee"
 	entities = _entities(env, view, me)
 	gold = int(me.gold)
 	market = _market(view, gold)
@@ -70,6 +72,7 @@ def snapshot(
 		market=market,
 		options=options,
 		history=tuple(history),
+		held_style=held,
 	)
 
 

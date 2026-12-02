@@ -30,8 +30,7 @@ def test_a_blocked_first_step_waits_instead_of_ending_the_plan():
 
 def test_attacks_the_planned_creature_by_its_current_row_with_the_held_weapon():
 	creature = npc(index=7, dr=-2, dc=0)
-	wand = Item(0, 7, 1, 1, True)
-	snapshot = quiet(entities=(creature,), inventory=(wand,), options=MOVES + attacks(7))
+	snapshot = quiet(entities=(creature,), held_style="mage", options=MOVES + attacks(7))
 	assert next_step(snapshot, "attack:42").option_id == "attack:7:mage"
 	bare = quiet(entities=(creature,), options=MOVES + attacks(7))
 	assert next_step(bare, "attack:42").option_id == "attack:7:melee"

@@ -167,6 +167,7 @@ class Snapshot:
 	market: tuple[Listing, ...]
 	options: tuple[Option, ...]
 	history: tuple[str, ...] = ()
+	held_style: str = "melee"  # the held weapon's attack style; melee for bare hands or a tool
 
 
 def usable_items(snapshot: Snapshot) -> list[Item]:
