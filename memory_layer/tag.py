@@ -41,7 +41,6 @@ def tag_state(
 	picked = store.retrieve_insights(tick=sim_t, query_embedding=query_embedding, limit=recall)
 	memory: dict = {
 		"lines": [insight.text for insight in picked],
-		"prompt": store.format_prompt(picked),
 	}
 	if decision_recall > 0 and decisions:
 		memory["decisions"] = list(decisions)[-decision_recall:]

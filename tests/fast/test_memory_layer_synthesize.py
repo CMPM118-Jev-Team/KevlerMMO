@@ -37,3 +37,4 @@ def test_system_prompt_includes_world_context():
 	prompt = insight_system_prompt()
 	assert "Neural MMO" in prompt
 	assert "insight:" in prompt.lower()
+	assert "absolute current vitals" in prompt.lower()

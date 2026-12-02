@@ -22,5 +22,6 @@ def test_tag_state_adds_ranked_lines():
 	query = embedder.embed(["need food"])[0]
 	out = tag_state(state, store, recall=2, query_embedding=query)
 	assert "memory" in out
+	assert set(out["memory"]) == {"lines"}
 	assert len(out["memory"]["lines"]) == 2
-	assert " | " in out["memory"]["prompt"]
+	assert all(isinstance(line, str) and line for line in out["memory"]["lines"])

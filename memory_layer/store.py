@@ -264,12 +264,6 @@ class MemoryStore:
 		ranked.sort(key=lambda row: -row.t)
 		return ranked[: min(k, len(ranked))]
 
-	def format_prompt(self, picked: Sequence[Insight]) -> str:
-		"""Join insight texts for a ``Memory:`` line, or ``nothing yet`` if empty."""
-		if not picked:
-			return "nothing yet"
-		return " | ".join(rec.text for rec in picked)
-
 	def _unreflected_sorted(self) -> list[Observation]:
 		"""Oldest-first unreflected observations."""
 		pending = [rec for rec in self.observations if not rec.reflected]

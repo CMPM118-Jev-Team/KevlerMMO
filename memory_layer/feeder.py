@@ -32,10 +32,13 @@ def observations_from_states(
 		return lines
 
 	prev_you = previous.get("you") or {}
+	status_parts: list[str] = []
 	for key in ("health", "food", "water", "gold"):
 		before, after = prev_you.get(key), you.get(key)
 		if before != after:
-			lines.append(f"your {key} changed {before} -> {after}")
+			status_parts.append(f"{key} {before} -> {after}")
+	if status_parts:
+		lines.append("your " + ", ".join(status_parts))
 
 	prev_task = previous.get("task") or {}
 	if prev_task.get("progress") != task.get("progress"):

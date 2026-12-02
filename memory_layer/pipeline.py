@@ -17,6 +17,7 @@ from memory_layer.synthesize import (
 	parse_insights,
 )
 from memory_layer.tag import tag_state
+from memory_layer.usage import UsageTotals, add_usage
 
 
 @dataclass
@@ -33,6 +34,7 @@ class AgentMemory:
 	score_importance: bool = False
 	system_one_client: Any = None
 	debug_log: Any = None
+	chat_usage: UsageTotals = field(default_factory=UsageTotals)
 
 	def ingest_state(self, state: dict[str, Any]) -> list[str]:
 		"""Diff against the previous state and append observations.
@@ -65,6 +67,7 @@ class AgentMemory:
 			recent_decisions=self.decisions[-self.config.decision_context :],
 		)
 		result = self.chat.complete(system=system, user=user)
+		add_usage(self.chat_usage, result.usage)
 		parsed = parse_insights(result.text)
 		texts = [row["text"] for row in parsed]
 		if not texts:

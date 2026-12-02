@@ -40,7 +40,32 @@ def test_diff_emits_vital_and_entity_lines():
 		"history": ["move:north"],
 	}
 	lines = observations_from_states(prev, curr)
-	assert any("food changed" in line for line in lines)
+	status = [line for line in lines if line.startswith("your ")]
+	assert status == ["your food 50 -> 40"]
 	assert any("npc entered view" in line for line in lines)
 	assert any("gained ration" in line for line in lines)
 	assert any("last action: move:north" in line for line in lines)
+
+
+def test_same_tick_status_changes_merge_into_one_line():
+	prev = {
+		"tick": 1,
+		"you": {"agent_id": 1, "health": 100, "food": 50, "water": 50, "gold": 1},
+		"task": {"text": "Eat 3 food.", "progress": 0.0, "complete": False},
+		"entities": [],
+		"inventory": [],
+		"legal": {},
+		"history": [],
+	}
+	curr = {
+		"tick": 2,
+		"you": {"agent_id": 1, "health": 90, "food": 40, "water": 45, "gold": 1},
+		"task": {"text": "Eat 3 food.", "progress": 0.0, "complete": False},
+		"entities": [],
+		"inventory": [],
+		"legal": {},
+		"history": [],
+	}
+	lines = observations_from_states(prev, curr)
+	status = [line for line in lines if line.startswith("your ")]
+	assert status == ["your health 100 -> 90, food 50 -> 40, water 50 -> 45"]
