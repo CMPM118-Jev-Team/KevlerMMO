@@ -58,7 +58,7 @@ Contents:
 | `curriculum_generation`  | Task encoder, sampler, manual curricula                                                                | nothing first-party                                                      |
 | `neurips23_evaluation`   | Held-out task definitions                                                                              | `curriculum_generation`                                                  |
 | `analysis`               | Offline result processing                                                                              | `evaluate`, `train`, `train_helper`                                      |
-| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
+| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt and decision strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
 | `train`                  | Training entry point                                                                                   | `reinforcement_learning`, `train_helper`, `config_utils`, `torch_compat` |
 | `train_helper`           | Replay and training helpers                                                                            | `reinforcement_learning`                                                 |
 | `evaluate`               | Evaluation entry point                                                                                 | `agent_zoo`, `reinforcement_learning`, `train`, `torch_compat`           |
@@ -662,16 +662,39 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
 Pure, nmmo-free prompt generation. `perception.to_state` remains the canonical
 full JSON state; `sections.facts_from_snapshot` wraps it in a `PromptContext`
 that enrichers may extend. A `PromptStrategy` pairs a `StateRenderer` with a
-`QuestionBuilder` and an ordered tuple of `ContextEnricher`s, and `build()`
-returns a `PromptBundle(state, questions, name, token_estimate)`.
+mapping of question builders keyed by decision question kind and an ordered
+tuple of `ContextEnricher`s; `build()` returns a
+`PromptBundle(state, questions, name, token_estimate)`.
 
 - `full-json` is the registered default and reproduces the existing request
-  exactly; `build_variants()` makes several views of one `Snapshot`.
-- Teammates add memories or personality by implementing `ContextEnricher`;
-  `llm_harness` never imports their modules.
-- `SystemOnePolicy(strategy=...)` selects a strategy, `play_systemone.py` has
-  `--prompt-strategy`, and both the JSONL log and debug frame record the exact
-  bundle that was sent.
+  exactly. It supplies a `plan` builder (existing `PlanQuestionBuilder`) and an
+  `action` builder (a thin adapter over `questions.build_questions`).
+  `build_variants()` makes several views of one `Snapshot`.
+- Teammates add memories or personality by implementing `ContextEnricher`, or
+  change question wording by replacing a builder; `llm_harness` never imports
+  their modules.
+- `SystemOnePolicy(prompt_strategy=...)` selects a prompt strategy,
+  `play_systemone.py` has `--prompt-strategy`, and both the JSONL log and debug
+  frame record the exact bundle that was sent.
+
+### 5.12 `llm_harness/decisions/` (decision strategies)
+
+Pure, nmmo-free decision logic. A `DecisionStrategy` owns per-agent state,
+`request(snapshot, state)` (a `DecisionRequest` with a menu, a question kind and
+a trigger), `follow()` for ticks without a model call, and `resolve()` to turn
+typed answers into an action. The registry mirrors `prompts/`.
+
+- `plan` is the default; it is the policy's old `_Agent`/`_trigger`/`_ask`/
+  `_follow` logic moved without behavior change. It declares kind `plan`.
+- `direct` declares kind `action`, asks every tick and composes the action with
+  `questions.compose_action`. Every tick is logged with its prompt bundle,
+  which is the dataset distillation needs.
+- The two axes compose through `(kind, menu)`: the decision strategy declares a
+  kind and the prompt strategy supplies that kind's builder. The policy checks
+  at construction that the kind is supported, so a mismatch fails loudly.
+- `SystemOnePolicy(decision_strategy=...)` and `play_systemone.py`'s
+  `--decision-strategy` select a strategy; `Decision.decision_strategy` is
+  recorded in JSONL and in the debug frame.
 
 ---
 
