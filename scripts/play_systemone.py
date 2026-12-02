@@ -91,7 +91,6 @@ def parse_args() -> argparse.Namespace:
 		"--out", default=None, help="JSONL log path; default runs/systemone-<ts>.jsonl"
 	)
 	parser.add_argument("--dry-run", action="store_true", help="no API call, no key needed")
-	parser.add_argument("--no-rules", action="store_true", help="disable the survival rules")
 	parser.add_argument(
 		"--show-state", action="store_true", help="print the first state and questions"
 	)
@@ -148,7 +147,7 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
-	policy = SystemOnePolicy(client, use_rules=not args.no_rules)
+	policy = SystemOnePolicy(client)
 
 	out_path = Path(args.out) if args.out else default_out()
 	out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -57,8 +57,8 @@ def test_frame_carries_the_exact_request_and_response():
 	assert frame["source"] == "model"
 
 
-def test_frame_rebuilds_display_data_when_a_rule_skipped_the_request():
-	frame = build_frame(full_snapshot(), Decision(action={}, source="rules"))
+def test_frame_rebuilds_display_data_when_no_request_was_sent():
+	frame = build_frame(full_snapshot(), Decision(action={}, source="idle"))
 
 	assert frame["request_sent"] is False
 	assert frame["answers"] == {}

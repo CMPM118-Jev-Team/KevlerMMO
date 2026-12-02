@@ -1,8 +1,8 @@
 import pytest
 from llm_harness_fixtures import make_snapshot
 
-from llm_harness.perception import Entity, Item, Option
-from llm_harness.policy import SystemOnePolicy, survival_action
+from llm_harness.perception import Item, Option
+from llm_harness.policy import SystemOnePolicy
 from llm_harness.systemone import Response
 
 MOVE_MENU = (
@@ -34,53 +34,18 @@ def hungry(**overrides):
 	return make_snapshot(**values)
 
 
-def test_eats_a_ration_when_food_is_low():
-	assert survival_action(hungry()) == {"Use": {"InventoryItem": 0}}
-
-
-def test_eats_a_ration_when_water_is_low():
-	assert survival_action(hungry(food=100, water=10)) == {"Use": {"InventoryItem": 0}}
-
-
-def test_uses_a_potion_when_health_is_low():
-	snapshot = hungry(
-		health=20,
-		food=100,
-		water=100,
-		inventory=(Item(1, 17, 1, 1, False),),
-		options=(Option("use:1", "Use", {"InventoryItem": 1}), *MOVE_MENU),
-	)
-
-	assert survival_action(snapshot) == {"Use": {"InventoryItem": 1}}
-
-
-def test_leaves_fleeing_to_the_plans_even_when_hurt():
-	snapshot = make_snapshot(
-		health=20,
-		options=MOVE_MENU,
-		entities=(Entity(3, 7, "npc", 0, 1, 90, 50, 50, 2),),
-	)
-
-	assert survival_action(snapshot) is None
-
-
-def test_does_nothing_when_comfortable():
-	assert survival_action(make_snapshot()) is None
-
-
-def test_rules_skip_the_model():
+def test_a_hungry_agent_with_a_ration_still_asks_the_model():
 	client = StubClient({"action": {"choice": "stay"}})
-	policy = SystemOnePolicy(client)
+	snapshot = hungry(health=20, water=10)
 
-	decision = policy.act(hungry())
+	decision = SystemOnePolicy(client).act(snapshot)
 
-	assert decision.source == "rules"
-	assert decision.action == {"Use": {"InventoryItem": 0}}
-	assert decision.option_id == "use:0"
-	assert client.calls == 0
+	assert decision.source == "model"
+	assert decision.action == {"Move": {"Direction": 4}}
+	assert client.calls == 1
 
 
-def test_model_is_asked_when_the_rules_are_quiet():
+def test_model_is_asked_every_tick():
 	client = StubClient({"action": {"choice": "stay"}})
 	policy = SystemOnePolicy(client)
 
@@ -94,19 +59,9 @@ def test_model_is_asked_when_the_rules_are_quiet():
 	assert client.calls == 1
 
 
-def test_rules_can_be_disabled():
-	client = StubClient({"action": {"choice": "stay"}})
-	policy = SystemOnePolicy(client, use_rules=False)
-
-	decision = policy.act(hungry())
-
-	assert decision.source == "model"
-	assert client.calls == 1
-
-
 def test_no_questions_means_idle():
 	client = StubClient({"action": {"choice": "stay"}})
-	policy = SystemOnePolicy(client, use_rules=False)
+	policy = SystemOnePolicy(client)
 
 	decision = policy.act(make_snapshot(options=()))
 
@@ -117,4 +72,4 @@ def test_no_questions_means_idle():
 
 def test_a_model_client_is_required_when_questions_exist():
 	with pytest.raises(RuntimeError, match="needs a client"):
-		SystemOnePolicy(use_rules=False).act(make_snapshot())
+		SystemOnePolicy().act(make_snapshot())
