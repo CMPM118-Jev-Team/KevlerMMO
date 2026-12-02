@@ -2,12 +2,13 @@
 """Milestone 0: prove the environment contract works on CPU.
 
 Runs a short episode with random legal actions, exercises the snapshot adapter,
-the state compiler and the question builder, and checks the observation shapes.
+the state compiler and the plan menu, and checks the observation shapes.
 No GPU, no API key and no network.
 
     python scripts/smoke_llm_env.py --show-prompt
     python scripts/smoke_llm_env.py --show-state
     python scripts/smoke_llm_env.py --show-plans 10   # first agent's plans every 10 ticks
+    python scripts/smoke_llm_env.py --plans           # follow random plans, not random actions
 """
 
 # ruff: noqa: E402  (the repo root must be on sys.path before first-party imports)
@@ -25,8 +26,8 @@ from llm_harness.actions import action_for
 from llm_harness.adapter import snapshot
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks
 from llm_harness.perception import render_prompt, to_state
-from llm_harness.plans import plans
-from llm_harness.questions import build_questions
+from llm_harness.plans import plan_question, plans
+from llm_harness.runner import next_step
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,7 +41,11 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument(
 		"--show-plans", type=int, default=0, metavar="N", help="first agent's plans every N ticks"
 	)
+	parser.add_argument("--plans", action="store_true", help="follow random plans to the end")
 	return parser.parse_args()
+
+
+MAX_PLAN_TICKS = 20  # a plan that has not ended by then is given up (stuck behind someone)
 
 
 def check_shapes(obs: dict, agents: int) -> None:
@@ -54,6 +59,23 @@ def check_shapes(obs: dict, agents: int) -> None:
 	assert first["ActionTargets"]["Attack"]["Target"].shape == (101,)
 
 
+def follow_random_plan(rng, snap, current: dict, verbose: bool) -> dict:
+	"""Keep following the agent's plan; pick a random new one when it ends or stalls."""
+	plan_id, age = current.get(snap.agent_id, (None, 0))
+	step = next_step(snap, plan_id) if plan_id and age < MAX_PLAN_TICKS else None
+	if step is None:
+		menu = plans(snap)
+		if not menu:
+			return action_for(rng.choice(snap.options)) if snap.options else {}
+		plan = rng.choice(menu)
+		plan_id, age = plan.plan_id, 0
+		step = next_step(snap, plan_id)
+		if verbose:
+			print(f"tick {snap.tick}, agent {snap.agent_id}: {plan.desc}")
+	current[snap.agent_id] = [plan_id, age + 1] if not step.finished else [None, 0]
+	return step.action
+
+
 def main() -> int:
 	args = parse_args()
 	env = make_env(args.agents, args.ticks, seed=args.seed)
@@ -61,6 +83,7 @@ def main() -> int:
 	check_shapes(obs, args.agents)
 
 	rng = random.Random(args.seed)
+	current: dict[int, list] = {}  # agent -> [plan id, ticks on it]
 	printed = False
 	ticks = 0
 	deaths = 0
@@ -81,13 +104,16 @@ def main() -> int:
 					print(prompt)
 				if args.show_state:
 					print(json.dumps(to_state(snap), indent=2))
-					print(json.dumps(build_questions(snap), indent=2))
+					print(json.dumps(plan_question(plans(snap)), indent=2))
 				printed = True
 			if args.show_plans and agent_id == alive[0] and ticks % args.show_plans == 0:
 				print(f"tick {ticks}, agent {agent_id}:")
 				for plan in plans(snap):
 					print(f"  {plan.plan_id:<12} {plan.desc}")
-			actions[agent_id] = action_for(rng.choice(snap.options)) if snap.options else {}
+			if args.plans:
+				actions[agent_id] = follow_random_plan(rng, snap, current, agent_id == alive[0])
+			else:
+				actions[agent_id] = action_for(rng.choice(snap.options)) if snap.options else {}
 
 		obs, rewards, terminated, truncated, _info = env.step(actions)
 		total_reward += sum(rewards.values())

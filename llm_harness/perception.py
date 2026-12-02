@@ -167,6 +167,7 @@ class Snapshot:
 	market: tuple[Listing, ...]
 	options: tuple[Option, ...]
 	history: tuple[str, ...] = ()
+	held_style: str = "melee"  # the held weapon's attack style; melee for bare hands or a tool
 
 
 def usable_items(snapshot: Snapshot) -> list[Item]:
@@ -188,6 +189,17 @@ def describe_entity(entity: Entity) -> str:
 		f"health {entity.health}, item level {entity.item_level}"
 	)
 	return f"{text}, you deal {entity.dmg_out}, it deals {entity.dmg_in}" if kind else text
+
+
+def describe_item(item: Item) -> str:
+	"""One line naming an inventory item."""
+	suffix = ", equipped" if item.equipped else ""
+	return f"{item.name} level {item.level}, quantity {item.quantity}{suffix}"
+
+
+def describe_listing(listing: Listing) -> str:
+	"""One line naming a market listing and its price."""
+	return f"{listing.name} level {listing.level} for {listing.price} gold"
 
 
 def render_map(tiles: tuple[int, ...]) -> str:

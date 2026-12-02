@@ -25,6 +25,8 @@ from llm_harness.perception import (
 	Listing,
 	Snapshot,
 	describe_entity,
+	describe_item,
+	describe_listing,
 	legal_view,
 )
 
@@ -321,12 +323,11 @@ def _item_description(items: Mapping[int, Item], slot: int) -> str:
 	item = items.get(slot)
 	if item is None:
 		return f"Item in slot {slot}"
-	suffix = ", equipped" if item.equipped else ""
-	return f"{item.name} level {item.level}, quantity {item.quantity}{suffix}"
+	return describe_item(item)
 
 
 def _listing_description(listings: Mapping[int, Listing], index: int) -> str:
 	listing = listings.get(index)
 	if listing is None:
 		return f"Listing {index}"
-	return f"{listing.name} level {listing.level} for {listing.price} gold"
+	return describe_listing(listing)

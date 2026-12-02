@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Play Neural MMO with a System One decision model such as Jev.
 
-One request per agent per tick: the state is the compiled observation, the
-questions are the legal menu, and the answers are composed back into an
-``env.step`` action. Agents are queried concurrently, so a tick costs one round
-trip of wall time rather than one per agent.
+Each agent follows a plan Jev chose; Jev is asked again only when the plan ends,
+the agent takes damage or the plan has run 10 ticks. The state is the compiled
+observation and the question is the plan menu. Agents are queried concurrently,
+so a tick costs at most one round trip of wall time.
 
     python scripts/play_systemone.py --agents 8 --ticks 100
     python scripts/play_systemone.py --dry-run --show-state   # no API, no key
@@ -36,8 +36,8 @@ from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
 from llm_harness.perception import to_state
+from llm_harness.plans import PLAN_QUESTION, plan_question, plans
 from llm_harness.policy import Decision, SystemOnePolicy
-from llm_harness.questions import build_questions
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
 
 
@@ -91,7 +91,6 @@ def parse_args() -> argparse.Namespace:
 		"--out", default=None, help="JSONL log path; default runs/systemone-<ts>.jsonl"
 	)
 	parser.add_argument("--dry-run", action="store_true", help="no API call, no key needed")
-	parser.add_argument("--no-rules", action="store_true", help="disable the survival rules")
 	parser.add_argument(
 		"--show-state", action="store_true", help="print the first state and questions"
 	)
@@ -148,7 +147,7 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
-	policy = SystemOnePolicy(client, use_rules=not args.no_rules)
+	policy = SystemOnePolicy(client)
 
 	out_path = Path(args.out) if args.out else default_out()
 	out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -182,7 +181,7 @@ def main() -> int:
 			snaps = [snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive]
 			if args.show_state and not shown:
 				print(json.dumps(to_state(snaps[0]), indent=2))
-				print(json.dumps(build_questions(snaps[0]), indent=2))
+				print(json.dumps({PLAN_QUESTION: plan_question(plans(snaps[0]))}, indent=2))
 				shown = True
 
 			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
@@ -211,6 +210,8 @@ def main() -> int:
 							"agent": int(agent_id),
 							"source": decision.source,
 							"option": decision.option_id,
+							"plan": decision.plan_id,
+							"trigger": decision.trigger,
 							"action": decision.action,
 							"confidence": decision.confidence,
 							"model": response.model if response else None,

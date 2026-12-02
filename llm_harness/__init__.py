@@ -6,10 +6,10 @@ network:
 
 - ``perception``: observation dataclasses, the JSON ``state`` and a prose view (pure).
 - ``actions``: legal-action enumeration and action assembly (pure).
-- ``questions``: builds the question battery from the legal menu, and composes
-  the answers back into an action (pure).
+- ``questions``: the earlier per-tick question battery; the policy no longer uses it (pure).
 - ``systemone``: stdlib HTTP client for TypeSafe's ``/v1/systemone``.
-- ``policy``: deterministic survival rules, then the model.
+- ``plans``, ``paths``, ``runner``: the plan menu, walking in view, and carrying a plan out (pure).
+- ``policy``: Jev chooses a plan when something changes; the runner follows it between.
 - ``frame``: the JSON frames the live debug view displays (pure).
 - ``debug_view``: loopback HTTP server and self-contained page for watching a
   live episode with its prompt, answer and latency.

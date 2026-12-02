@@ -45,7 +45,7 @@ def test_frame_carries_the_exact_request_and_response():
 	frame = build_frame(snapshot, decision)
 
 	assert frame["state"]["you"]["health"] == 100
-	assert frame["questions"]["action"]["type"] == "choice"
+	assert frame["questions"]["plan"]["type"] == "choice"
 	assert frame["answers"] == ANSWERS
 	assert frame["request_sent"] is True
 	assert frame["model"] == "jev-1.14.0"
@@ -57,15 +57,15 @@ def test_frame_carries_the_exact_request_and_response():
 	assert frame["source"] == "model"
 
 
-def test_frame_rebuilds_display_data_when_a_rule_skipped_the_request():
-	frame = build_frame(full_snapshot(), Decision(action={}, source="rules"))
+def test_frame_rebuilds_display_data_when_no_request_was_sent():
+	frame = build_frame(full_snapshot(), Decision(action={}, source="idle"))
 
 	assert frame["request_sent"] is False
 	assert frame["answers"] == {}
 	assert frame["latency_ms"] is None
 	assert frame["model"] is None
 	assert frame["state"]["you"]["health"] == 100
-	assert frame["questions"]["action"]["type"] == "choice"
+	assert frame["questions"]["plan"]["type"] == "choice"
 
 
 def test_frame_reuses_the_decisions_request_verbatim():

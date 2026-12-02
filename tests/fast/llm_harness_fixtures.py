@@ -3,7 +3,18 @@
 Not a test module: pytest imports it as a plain helper beside the tests.
 """
 
-from llm_harness.perception import MAP_RADIUS, MAP_WIDTH, Entity, Item, Listing, Option, Snapshot
+from llm_harness.perception import (
+	DIRECTIONS,
+	MAP_RADIUS,
+	MAP_WIDTH,
+	Entity,
+	Item,
+	Listing,
+	Option,
+	Snapshot,
+)
+
+MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
 
 
 def make_small_game(map_dir, agents: int = 2):
@@ -54,6 +65,19 @@ def make_snapshot(**overrides) -> Snapshot:
 	}
 	values.update(overrides)
 	return Snapshot(**values)
+
+
+def quiet(**overrides) -> Snapshot:
+	"""Open grass, every move legal, no creatures or items unless the test adds them."""
+	values = {"entities": (), "inventory": (), "options": MOVES, "tiles": make_tiles()}
+	values.update(overrides)
+	return make_snapshot(**values)
+
+
+def npc(entity_id: int = 42, dr: int = 0, dc: int = 0, npc_type: int = 3, index: int | None = None):
+	"""A level-4 NPC, hostile by default: we deal 6 per hit, it deals 19. Row = id unless given."""
+	row = entity_id if index is None else index
+	return Entity(row, entity_id, "npc", dr, dc, 40, 100, 100, 1, npc_type, 4, 6, 19)
 
 
 def full_menu() -> tuple[Option, ...]:

@@ -1,32 +1,18 @@
-from llm_harness_fixtures import make_snapshot, make_tiles
+from llm_harness_fixtures import MOVES, make_tiles, npc, quiet
 
 from llm_harness.constants import FISH, FOLIAGE, ORE, STONE, WATER
-from llm_harness.perception import DIRECTIONS, Entity, Item, Option
-from llm_harness.plans import plans
-
-MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
-
-
-def npc(entity_id: int, dr: int, dc: int, health: int = 40, npc_type: int = 3) -> Entity:
-	"""A hostile level-4 NPC: we deal 6 per hit, it deals 19."""
-	return Entity(entity_id, entity_id, "npc", dr, dc, health, 100, 100, 1, npc_type, 4, 6, 19)
+from llm_harness.perception import Entity, Item, Listing, Option, describe_entity
+from llm_harness.plans import plan_question, plans
 
 
 def by_id(snapshot) -> dict:
 	return {p.plan_id: p for p in plans(snapshot)}
 
 
-def quiet(**overrides):
-	"""Open grass, every move legal, no creatures or items unless the test adds them."""
-	values = {"entities": (), "inventory": (), "options": MOVES, "tiles": make_tiles()}
-	values.update(overrides)
-	return make_snapshot(**values)
-
-
 def test_drink_walks_next_to_the_nearest_water():
 	got = by_id(quiet(tiles=make_tiles({(0, -4): WATER, (5, 5): WATER})))
 	assert got["drink"].steps == 3
-	assert got["drink"].desc == "Drink at water: 3 steps, offset (+0,-3)"
+	assert got["drink"].desc == "Drink at water, refilling water to 100: 3 steps, offset (+0,-3)"
 
 
 def test_water_behind_stone_is_not_offered():
@@ -52,7 +38,9 @@ def test_close_creature_offers_attack_and_flee():
 		"you deal 6, it deals 19"
 	)
 	assert got["attack:9"].desc == f"Attack the {seen}: 0 steps"
-	assert got["flee"].desc == f"Flee from the {seen}"
+	assert (
+		got["flee"].desc == f"Flee from the {seen}: step away until no creature is within 3 tiles"
+	)
 
 
 def test_npc_without_adapter_info_is_just_an_npc():
@@ -80,9 +68,47 @@ def test_walled_in_creature_cannot_be_attacked():
 
 
 def test_items_follow_the_legal_use_options():
-	inventory = (Item(0, 16, 1, 2, False), Item(1, 5, 1, 1, True), Item(2, 17, 2, 1, False))
-	options = tuple(Option(f"use:{s}", "Use", {"InventoryItem": s}) for s in (0, 1))
+	potions = (Item(2, 17, 2, 1, False), Item(3, 17, 2, 1, False))
+	inventory = (Item(0, 16, 1, 2, False), Item(1, 5, 1, 1, True), *potions)
+	options = tuple(Option(f"use:{s}", "Use", {"InventoryItem": s}) for s in (0, 1, 3))
 	got = by_id(quiet(inventory=inventory, options=options))
-	assert got["use:0"].desc == "Eat the ration level 1"
+	assert got["use:0"].desc == "Eat the ration level 1: +55 food and +55 water"
+	assert got["use:3"].desc == "Drink the potion level 2: +60 health"
 	assert "use:1" not in got  # equipped spear: Use would take it off
 	assert "use:2" not in got  # the potion has no legal Use this tick
+
+
+def test_market_give_and_destroy_options_become_one_tick_plans():
+	options = (
+		Option("sell:0:10", "Sell", {"InventoryItem": 0, "Price": 9}),
+		Option("buy:4", "Buy", {"MarketItem": 4}),
+		Option("give:0:3", "Give", {"InventoryItem": 0, "Target": 3}),
+		Option("give_gold:3:1", "GiveGold", {"Price": 0, "Target": 3}),
+		Option("destroy:0", "Destroy", {"InventoryItem": 0}),
+	)
+	friend = Entity(3, 7, "player", 0, 2, 90, 50, 50, 2)
+	got = by_id(
+		quiet(
+			inventory=(Item(0, 5, 1, 1, False),),
+			market=(Listing(4, 16, 2, 6),),
+			entities=(friend,),
+			options=options,
+		)
+	)
+	spear, player = "spear level 1, quantity 1", describe_entity(friend)
+	assert got["sell:0:10"].desc == f"Sell the {spear} for 10 gold"
+	assert got["buy:4"].desc == "Buy the ration level 2 for 6 gold"
+	assert got["give:0:3"].desc == f"Give the {spear} to the {player}"
+	assert got["give_gold:3:1"].desc == f"Give 1 gold to the {player}"
+	assert got["destroy:0"].desc == f"Destroy the {spear}"
+	assert {p.kind for p in got.values()} == {"trade"}
+
+
+def test_the_plan_question_offers_every_plan_and_waiting():
+	question = plan_question(plans(quiet(tiles=make_tiles({(0, -2): WATER}))))
+	assert question["type"] == "choice"
+	assert "drop by 5 every tick" in question["instructions"]
+	assert question["criteria"] == {
+		"drink": "Drink at water, refilling water to 100: 1 step, offset (+0,-1)",
+		"stay": "Wait here until something changes",
+	}
