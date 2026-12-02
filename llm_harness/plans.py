@@ -29,15 +29,16 @@ MAX_TARGETS = 3  # attack plans for the nearest creatures only
 
 # plan id -> (material, used from a neighbouring tile, description start)
 PLACES = {
-	"drink": (C.WATER, True, "Drink at water"),
-	"forage": (C.FOLIAGE, False, "Forage foliage for food"),
-	"fish": (C.FISH, True, "Fish for a ration"),
-	"herb": (C.HERB, False, "Gather herbs for a potion"),
+	"drink": (C.WATER, True, f"Drink at water, refilling water to {C.RESOURCE_MAX}"),
+	"forage": (C.FOLIAGE, False, f"Forage foliage, refilling food to {C.RESOURCE_MAX}"),
+	"fish": (C.FISH, True, "Fish for a ration to eat later"),
+	"herb": (C.HERB, False, "Gather herbs for a potion to drink later"),
 	"ore": (C.ORE, False, "Mine ore for a whetstone"),
 	"tree": (C.TREE, False, "Chop a tree for arrows"),
 	"crystal": (C.CRYSTAL, False, "Mine crystal for runes"),
 }
 USE_VERBS = {RATION: "Eat", POTION: "Drink"}  # anything else is equipped
+USE_EFFECTS = {RATION: "+{n} food and +{n} water", POTION: "+{n} health"}
 ONE_TICK = ("use", "trade")  # plan kinds that are a single action
 
 PLAN_QUESTION = "plan"
@@ -65,7 +66,8 @@ def plans(snapshot: Snapshot) -> tuple[Plan, ...]:
 	out += [p for p in (_attack(steps, e) for e in npcs[:MAX_TARGETS]) if p]
 	close = [e for e in npcs if e.distance <= FLEE_RADIUS]  # nearest first, from the adapter
 	if close and step_away(snapshot, close[0]):
-		out.append(Plan("flee", "flee", f"Flee from the {describe_entity(close[0])}", 0))
+		until = f"step away until no creature is within {FLEE_RADIUS} tiles"
+		out.append(Plan("flee", "flee", f"Flee from the {describe_entity(close[0])}: {until}", 0))
 	return (*out, *_uses(snapshot), *_trades(snapshot))
 
 
@@ -76,7 +78,12 @@ def plan_question(menu: tuple[Plan, ...]) -> dict:
 		"instructions": (
 			"Which plan should `you` follow? It continues over the next ticks until it is "
 			"done, `you` take damage, or a while passes; `plan.asked_because` says why "
-			"`you` are asked now. Pick what best advances `task.text` while keeping `you` alive."
+			"`you` are asked now. "
+			f"`you.food` and `you.water` (max {C.RESOURCE_MAX}) each drop by {C.FOOD_LOSS} every tick; "
+			f"at 0, `you` lose {C.STARVE_DAMAGE} health per tick for each. Health regenerates "
+			f"{C.REGEN_PER_TICK} per tick while both are above {C.REGEN_ABOVE}. Nothing is eaten, "
+			"drunk or fled automatically: only the plan `you` pick happens. "
+			"Pick what best advances `task.text` while keeping `you` alive."
 		),
 		"criteria": {
 			**{p.plan_id: p.desc for p in menu},
@@ -128,6 +135,8 @@ def _uses(snapshot: Snapshot) -> list[Plan]:
 			continue  # using an equipped item takes it off
 		verb = USE_VERBS.get(item.name, "Equip")
 		desc = f"{verb} the {item.name} level {item.level}"
+		if item.name in USE_EFFECTS:
+			desc += ": " + USE_EFFECTS[item.name].format(n=C.consumable_restore(item.level))
 		out.append(Plan(f"use:{item.slot}", "use", desc, 0))
 	return out
 

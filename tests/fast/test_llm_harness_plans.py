@@ -12,7 +12,7 @@ def by_id(snapshot) -> dict:
 def test_drink_walks_next_to_the_nearest_water():
 	got = by_id(quiet(tiles=make_tiles({(0, -4): WATER, (5, 5): WATER})))
 	assert got["drink"].steps == 3
-	assert got["drink"].desc == "Drink at water: 3 steps, offset (+0,-3)"
+	assert got["drink"].desc == "Drink at water, refilling water to 100: 3 steps, offset (+0,-3)"
 
 
 def test_water_behind_stone_is_not_offered():
@@ -38,7 +38,9 @@ def test_close_creature_offers_attack_and_flee():
 		"you deal 6, it deals 19"
 	)
 	assert got["attack:9"].desc == f"Attack the {seen}: 0 steps"
-	assert got["flee"].desc == f"Flee from the {seen}"
+	assert (
+		got["flee"].desc == f"Flee from the {seen}: step away until no creature is within 3 tiles"
+	)
 
 
 def test_npc_without_adapter_info_is_just_an_npc():
@@ -66,10 +68,12 @@ def test_walled_in_creature_cannot_be_attacked():
 
 
 def test_items_follow_the_legal_use_options():
-	inventory = (Item(0, 16, 1, 2, False), Item(1, 5, 1, 1, True), Item(2, 17, 2, 1, False))
-	options = tuple(Option(f"use:{s}", "Use", {"InventoryItem": s}) for s in (0, 1))
+	potions = (Item(2, 17, 2, 1, False), Item(3, 17, 2, 1, False))
+	inventory = (Item(0, 16, 1, 2, False), Item(1, 5, 1, 1, True), *potions)
+	options = tuple(Option(f"use:{s}", "Use", {"InventoryItem": s}) for s in (0, 1, 3))
 	got = by_id(quiet(inventory=inventory, options=options))
-	assert got["use:0"].desc == "Eat the ration level 1"
+	assert got["use:0"].desc == "Eat the ration level 1: +55 food and +55 water"
+	assert got["use:3"].desc == "Drink the potion level 2: +60 health"
 	assert "use:1" not in got  # equipped spear: Use would take it off
 	assert "use:2" not in got  # the potion has no legal Use this tick
 
@@ -103,7 +107,8 @@ def test_market_give_and_destroy_options_become_one_tick_plans():
 def test_the_plan_question_offers_every_plan_and_waiting():
 	question = plan_question(plans(quiet(tiles=make_tiles({(0, -2): WATER}))))
 	assert question["type"] == "choice"
+	assert "drop by 5 every tick" in question["instructions"]
 	assert question["criteria"] == {
-		"drink": "Drink at water: 1 step, offset (+0,-1)",
+		"drink": "Drink at water, refilling water to 100: 1 step, offset (+0,-1)",
 		"stay": "Wait here until something changes",
 	}

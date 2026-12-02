@@ -60,7 +60,8 @@ def test_a_hungry_agent_is_offered_its_ration_but_never_eats_on_its_own():
 	decision = SystemOnePolicy(client).act(snapshot)
 
 	assert decision.action == STAY
-	assert client.questions[0]["plan"]["criteria"]["use:0"] == "Eat the ration level 1"
+	criteria = client.questions[0]["plan"]["criteria"]
+	assert criteria["use:0"] == "Eat the ration level 1: +55 food and +55 water"
 
 
 def test_asks_again_when_the_plan_finishes_or_becomes_impossible():
@@ -82,7 +83,8 @@ def test_damage_interrupts_the_plan_at_most_once_per_cooldown():
 	assert policy.act(view(11, health=90)).trigger == "you took 10 damage"
 	assert policy.act(view(12, health=80)).source == "plan"  # within the cooldown
 	assert policy.act(view(14, health=70)).trigger == "you took 10 damage"
-	assert client.calls == 3
+	assert policy.act(view(17, health=60, food=0)).trigger == "you took 10 damage while out of food"
+	assert client.calls == 4
 
 
 def test_the_same_plan_is_questioned_after_the_interval():
@@ -92,7 +94,8 @@ def test_the_same_plan_is_questioned_after_the_interval():
 
 	assert [policy.act(view(t)).source for t in (11, 12)] == ["plan", "plan"]
 	assert policy.act(view(13)).trigger == "you have followed this plan for 3 ticks"
-	assert client.states[-1]["plan"]["current"] == "Drink at water: 2 steps, offset (+0,-2)"
+	current = "Drink at water, refilling water to 100: 2 steps, offset (+0,-2)"
+	assert client.states[-1]["plan"]["current"] == current
 
 
 def test_waiting_holds_still_until_something_changes():

@@ -25,5 +25,19 @@ FOOD_LOSS = 5
 # RESOURCE_STARVATION_RATE and RESOURCE_DEHYDRATION_RATE: health lost per tick at 0
 STARVE_DAMAGE = 10
 
+# RESOURCE_BASE: food and water start at, and never exceed, this
+RESOURCE_MAX = 100
+
+# RESOURCE_HEALTH_REGEN_THRESHOLD * RESOURCE_BASE: health regenerates only while food and
+# water are both above this, by RESOURCE_HEALTH_RESTORE_FRACTION of PLAYER_BASE_HEALTH
+REGEN_ABOVE = 50
+REGEN_PER_TICK = 10
+
 # nmmo.entity.npc: the npc_type each NPC class passes to NPC.__init__
 NPC_TYPES = {1: "passive", 2: "neutral", 3: "hostile"}
+
+
+def consumable_restore(level: int) -> int:
+	"""PROFESSION_CONSUMABLE_RESTORE: food and water from a ration, or health from a
+	potion, of this level."""
+	return 50 + 5 * level

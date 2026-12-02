@@ -92,7 +92,8 @@ class SystemOnePolicy:
 		recent = me.damage_asked is not None and snapshot.tick - me.damage_asked < DAMAGE_COOLDOWN
 		if lost > 0 and not recent:
 			me.damage_asked = snapshot.tick
-			return f"you took {lost} damage"
+			empty = " and ".join(k for k in ("food", "water") if getattr(snapshot, k) == 0)
+			return f"you took {lost} damage" + (f" while out of {empty}" if empty else "")
 		if snapshot.tick - me.since >= self.interval:
 			return f"you have followed this plan for {self.interval} ticks"
 		return None
