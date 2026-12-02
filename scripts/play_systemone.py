@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Play Neural MMO with a System One decision model such as Jev.
 
-One request per agent per tick: the state is the compiled observation, the
-questions are the legal menu, and the answers are composed back into an
-``env.step`` action. Agents are queried concurrently, so a tick costs one round
-trip of wall time rather than one per agent.
+Each agent follows a plan Jev chose; Jev is asked again only when the plan ends,
+the agent takes damage or the plan has run 10 ticks. The state is the compiled
+observation and the question is the plan menu. Agents are queried concurrently,
+so a tick costs at most one round trip of wall time.
 
     python scripts/play_systemone.py --agents 8 --ticks 100
     python scripts/play_systemone.py --dry-run --show-state   # no API, no key

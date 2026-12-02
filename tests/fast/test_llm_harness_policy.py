@@ -1,13 +1,11 @@
 import pytest
-from llm_harness_fixtures import make_snapshot, make_tiles
+from llm_harness_fixtures import MOVES, make_tiles, quiet
 
+from llm_harness.actions import STAY
 from llm_harness.constants import WATER
-from llm_harness.perception import DIRECTIONS, Item, Option
+from llm_harness.perception import Item, Option
 from llm_harness.policy import SystemOnePolicy
 from llm_harness.systemone import Response
-
-MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
-STAY = {"Move": {"Direction": 4}}
 
 
 class StubClient:
@@ -31,16 +29,8 @@ class StubClient:
 
 def view(tick: int, health: int = 100, water=(0, -3), **overrides):
 	"""Open grass with one water tile, every move legal, nothing else around."""
-	values = {
-		"tick": tick,
-		"health": health,
-		"entities": (),
-		"inventory": (),
-		"options": MOVES,
-		"tiles": make_tiles({water: WATER} if water else {}),
-	}
-	values.update(overrides)
-	return make_snapshot(**values)
+	tiles = make_tiles({water: WATER} if water else {})
+	return quiet(**{"tick": tick, "health": health, "tiles": tiles, **overrides})
 
 
 def test_asks_once_then_follows_the_plan_without_asking():

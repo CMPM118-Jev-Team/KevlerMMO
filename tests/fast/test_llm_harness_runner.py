@@ -1,15 +1,9 @@
-from llm_harness_fixtures import make_snapshot, make_tiles
+from llm_harness_fixtures import MOVES, make_tiles, npc, quiet
 
+from llm_harness.actions import STAY
 from llm_harness.constants import STONE, WATER
-from llm_harness.perception import DIRECTIONS, Entity, Item, Option
+from llm_harness.perception import Item, Option
 from llm_harness.runner import next_step
-
-MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
-STAY = {"Move": {"Direction": 4}}
-
-
-def npc(index: int, dr: int, dc: int, entity_id: int = 42) -> Entity:
-	return Entity(index, entity_id, "npc", dr, dc, 40, 100, 100, 1, 3, 4, 6, 19)
 
 
 def attacks(index: int) -> tuple[Option, ...]:
@@ -17,12 +11,6 @@ def attacks(index: int) -> tuple[Option, ...]:
 		Option(f"attack:{index}:{s}", "Attack", {"Style": i, "Target": index})
 		for i, s in enumerate(("melee", "range", "mage"))
 	)
-
-
-def quiet(**overrides):
-	values = {"entities": (), "inventory": (), "options": MOVES, "tiles": make_tiles()}
-	values.update(overrides)
-	return make_snapshot(**values)
 
 
 def test_walks_around_a_wall_to_water_and_finishes_beside_it():

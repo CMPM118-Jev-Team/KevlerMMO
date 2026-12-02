@@ -1,26 +1,12 @@
-from llm_harness_fixtures import make_snapshot, make_tiles
+from llm_harness_fixtures import MOVES, make_tiles, npc, quiet
 
 from llm_harness.constants import FISH, FOLIAGE, ORE, STONE, WATER
-from llm_harness.perception import DIRECTIONS, Entity, Item, Listing, Option
+from llm_harness.perception import Entity, Item, Listing, Option
 from llm_harness.plans import plan_question, plans
-
-MOVES = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
-
-
-def npc(entity_id: int, dr: int, dc: int, health: int = 40, npc_type: int = 3) -> Entity:
-	"""A hostile level-4 NPC: we deal 6 per hit, it deals 19."""
-	return Entity(entity_id, entity_id, "npc", dr, dc, health, 100, 100, 1, npc_type, 4, 6, 19)
 
 
 def by_id(snapshot) -> dict:
 	return {p.plan_id: p for p in plans(snapshot)}
-
-
-def quiet(**overrides):
-	"""Open grass, every move legal, no creatures or items unless the test adds them."""
-	values = {"entities": (), "inventory": (), "options": MOVES, "tiles": make_tiles()}
-	values.update(overrides)
-	return make_snapshot(**values)
 
 
 def test_drink_walks_next_to_the_nearest_water():

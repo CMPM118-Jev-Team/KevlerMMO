@@ -2,7 +2,7 @@
 """Milestone 0: prove the environment contract works on CPU.
 
 Runs a short episode with random legal actions, exercises the snapshot adapter,
-the state compiler and the question builder, and checks the observation shapes.
+the state compiler and the plan menu, and checks the observation shapes.
 No GPU, no API key and no network.
 
     python scripts/smoke_llm_env.py --show-prompt
@@ -26,8 +26,7 @@ from llm_harness.actions import action_for
 from llm_harness.adapter import snapshot
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks
 from llm_harness.perception import render_prompt, to_state
-from llm_harness.plans import plans
-from llm_harness.questions import build_questions
+from llm_harness.plans import plan_question, plans
 from llm_harness.runner import next_step
 
 
@@ -105,7 +104,7 @@ def main() -> int:
 					print(prompt)
 				if args.show_state:
 					print(json.dumps(to_state(snap), indent=2))
-					print(json.dumps(build_questions(snap), indent=2))
+					print(json.dumps(plan_question(plans(snap)), indent=2))
 				printed = True
 			if args.show_plans and agent_id == alive[0] and ticks % args.show_plans == 0:
 				print(f"tick {ticks}, agent {agent_id}:")
