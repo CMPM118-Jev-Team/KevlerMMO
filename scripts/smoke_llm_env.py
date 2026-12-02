@@ -26,7 +26,7 @@ from llm_harness.actions import action_for
 from llm_harness.adapter import snapshot
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks
 from llm_harness.perception import render_prompt, to_state
-from llm_harness.plans import plan_question, plans
+from llm_harness.plans import plan_questions, plans
 from llm_harness.runner import next_step
 
 
@@ -104,7 +104,7 @@ def main() -> int:
 					print(prompt)
 				if args.show_state:
 					print(json.dumps(to_state(snap), indent=2))
-					print(json.dumps(plan_question(plans(snap)), indent=2))
+					print(json.dumps(plan_questions(plans(snap)), indent=2))
 				printed = True
 			if args.show_plans and agent_id == alive[0] and ticks % args.show_plans == 0:
 				print(f"tick {ticks}, agent {agent_id}:")

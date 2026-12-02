@@ -84,8 +84,10 @@ prompt loop:
 - `llm_harness/perception.py` — compiles an observation into the JSON `state`,
   including the legal menu, and renders a prose view for humans.
 - `llm_harness/actions.py` — turns the action masks into a short legal menu.
-- `llm_harness/plans.py` — the plan menu. Jev's one question is which plan to
-  follow; every plan comes from the legal menu, so there is nothing to parse.
+- `llm_harness/plans.py` — the plan menu. Jev's main question is which plan to
+  follow; trades of one type are a single entry, with the item, price or person
+  asked in follow-up questions of the same request. Every answer comes from the
+  legal menu, so there is nothing to parse.
 - `llm_harness/systemone.py` — stdlib HTTP client for `POST /v1/systemone`,
   with retries and usage accounting. No new dependency.
 - `llm_harness/policy.py` — Jev picks a plan and `runner.py` carries it out;

@@ -33,6 +33,9 @@ RESOURCE_MAX = 100
 REGEN_ABOVE = 50
 REGEN_PER_TICK = 10
 
+# ITEM_INVENTORY_CAPACITY: inventory slots
+INVENTORY_SLOTS = 12
+
 # nmmo.entity.npc: the npc_type each NPC class passes to NPC.__init__
 NPC_TYPES = {1: "passive", 2: "neutral", 3: "hostile"}
 

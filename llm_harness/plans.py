@@ -44,17 +44,43 @@ ONE_TICK = ("use", "trade")  # plan kinds that are a single action
 PLAN_QUESTION = "plan"
 WAIT = "stay"  # the answer that keeps the agent where it is
 
+# trade plan ids are "<type>:<detail>[:<detail>]": the plan-question text for the type, and
+# the follow-up question (name, text) for each detail
+TRADES = {
+	"sell": (
+		"Sell an item",
+		(("sell_item", "Which item should `you` sell?"), ("sell_price", "For how much gold?")),
+	),
+	"buy": ("Buy an item from the market", (("buy_listing", "Which listing should `you` buy?"),)),
+	"give": (
+		"Give an item to someone",
+		(("give_item", "Which item should `you` give?"), ("give_to", "Who should get it?")),
+	),
+	"give_gold": (
+		"Give gold to someone",
+		(
+			("give_gold_to", "Who should `you` give gold to?"),
+			("give_gold_amount", "How much gold?"),
+		),
+	),
+	"destroy": (
+		"Destroy an item to free an inventory slot",
+		(("destroy_item", "Which item should `you` destroy?"),),
+	),
+}
+
 
 @dataclass(frozen=True)
 class Plan:
 	"""One choice. ``steps`` is the walk to where it acts, 0 when the agent is there;
-	``target`` is that tile, as an offset from the agent."""
+	``target`` is that tile, as an offset from the agent; ``labels`` names a trade's details."""
 
 	plan_id: str
 	kind: str
 	desc: str
 	steps: int
 	target: tuple[int, int] = (0, 0)
+	labels: tuple[str, ...] = ()
 
 
 def plans(snapshot: Snapshot) -> tuple[Plan, ...]:
@@ -71,25 +97,65 @@ def plans(snapshot: Snapshot) -> tuple[Plan, ...]:
 	return (*out, *_uses(snapshot), *_trades(snapshot))
 
 
-def plan_question(menu: tuple[Plan, ...]) -> dict:
-	"""The System One choice between these plans, plus waiting where the agent is."""
-	return {
-		"type": "choice",
-		"instructions": (
-			"Which plan should `you` follow? It continues over the next ticks until it is "
-			"done, `you` take damage, or a while passes; `plan.asked_because` says why "
-			"`you` are asked now. "
-			f"`you.food` and `you.water` (max {C.RESOURCE_MAX}) each drop by {C.FOOD_LOSS} every tick; "
-			f"at 0, `you` lose {C.STARVE_DAMAGE} health per tick for each. Health regenerates "
-			f"{C.REGEN_PER_TICK} per tick while both are above {C.REGEN_ABOVE}. Nothing is eaten, "
-			"drunk or fled automatically: only the plan `you` pick happens. "
-			"Pick what best advances `task.text` while keeping `you` alive."
-		),
-		"criteria": {
-			**{p.plan_id: p.desc for p in menu},
-			WAIT: "Wait here until something changes",
-		},
+def plan_questions(menu: tuple[Plan, ...]) -> dict[str, dict]:
+	"""The plan question, plus a follow-up for each trade detail with two or more answers.
+
+	Two or more trades of one type ("sell") are a single entry in the plan question; which
+	item, price or person is asked in the same request. System One rejects a choice with
+	one criterion, so a detail with one possible value is not asked: ``resolve_plan`` fills
+	it in.
+	"""
+	groups = _trade_groups(menu)
+	criteria = {p.plan_id: p.desc for p in menu if p.plan_id.split(":")[0] not in groups}
+	criteria |= {g: f"{TRADES[g][0]}; the details are asked separately" for g in groups}
+	questions = {
+		PLAN_QUESTION: {
+			"type": "choice",
+			"instructions": (
+				"Which plan should `you` follow? It continues over the next ticks until it is "
+				"done, `you` take damage, or a while passes; `plan.asked_because` says why "
+				"`you` are asked now. "
+				f"`you.food` and `you.water` (max {C.RESOURCE_MAX}) each drop by {C.FOOD_LOSS} "
+				f"every tick; at 0, `you` lose {C.STARVE_DAMAGE} health per tick for each. "
+				f"Health regenerates {C.REGEN_PER_TICK} per tick while both are above "
+				f"{C.REGEN_ABOVE}. Nothing is eaten, drunk or fled automatically: only the plan "
+				"`you` pick happens. Pick what best advances `task.text` while keeping `you` alive."
+			),
+			"criteria": {**criteria, WAIT: "Wait here until something changes"},
+		}
 	}
+	for group, members in groups.items():
+		for i, (name, text) in enumerate(TRADES[group][1], start=1):
+			answers = {p.plan_id.split(":")[i]: p.labels[i - 1] for p in members}
+			if len(answers) > 1:
+				questions[name] = {
+					"type": "choice",
+					"instructions": f'{text} Only used if `you` pick "{group}" in `plan`.',
+					"criteria": answers,
+				}
+	return questions
+
+
+def resolve_plan(answers: dict[str, str | None], menu: tuple[Plan, ...]) -> str | None:
+	"""The plan id the answers pick, or None when they do not make an offered plan."""
+	choice = answers.get(PLAN_QUESTION)
+	members = _trade_groups(menu).get(choice)
+	if members is None:
+		return choice if choice == WAIT or choice in {p.plan_id for p in menu} else None
+	for i, (name, _) in enumerate(TRADES[choice][1], start=1):
+		values = {p.plan_id.split(":")[i] for p in members}
+		value = next(iter(values)) if len(values) == 1 else answers.get(name)
+		members = [p for p in members if p.plan_id.split(":")[i] == value]
+	return members[0].plan_id if members else None
+
+
+def _trade_groups(menu: tuple[Plan, ...]) -> dict[str, list[Plan]]:
+	"""Trade plans by type, for the types with two or more plans."""
+	groups: dict[str, list[Plan]] = {}
+	for plan in menu:
+		if plan.kind == "trade":
+			groups.setdefault(plan.plan_id.split(":")[0], []).append(plan)
+	return {group: plans for group, plans in groups.items() if len(plans) > 1}
 
 
 def _steps(n: int) -> str:
@@ -142,24 +208,37 @@ def _uses(snapshot: Snapshot) -> list[Plan]:
 
 
 def _trades(snapshot: Snapshot) -> list[Plan]:
-	"""One plan per legal market, give and destroy option; each is a single action."""
-	items = {item.slot: describe_item(item) for item in snapshot.inventory}
+	"""One plan per legal market and give option; each is a single action. Destroying is
+	offered only when the inventory is full, the one time it frees a slot that is needed.
+	``labels`` names each part of the id after its type, for the follow-up questions."""
+	items = {i.slot: describe_item(i) for i in snapshot.inventory}
 	listings = {row.index: describe_listing(row) for row in snapshot.market}
 	people = {e.index: describe_entity(e) for e in snapshot.entities}
+	full = len(snapshot.inventory) >= C.INVENTORY_SLOTS
 	out = []
 	for option in snapshot.options:
-		parts = option.option_id.split(":")
+		if option.head not in ("Sell", "Buy", "Give", "GiveGold", "Destroy"):
+			continue
+		parts = [int(part) for part in option.option_id.split(":")[1:]]
 		if option.head == "Sell":
-			desc = f"Sell the {items.get(int(parts[1]))} for {parts[2]} gold"
+			labels = (items.get(parts[0], f"item in slot {parts[0]}"), f"{parts[1]} gold")
+			desc = f"Sell the {labels[0]} for {labels[1]}"
 		elif option.head == "Buy":
-			desc = f"Buy the {listings.get(int(parts[1]))}"
+			labels = (listings.get(parts[0], f"listing {parts[0]}"),)
+			desc = f"Buy the {labels[0]}"
 		elif option.head == "Give":
-			desc = f"Give the {items.get(int(parts[1]))} to the {people.get(int(parts[2]))}"
+			labels = (
+				items.get(parts[0], f"item in slot {parts[0]}"),
+				people.get(parts[1], f"entity {parts[1]}"),
+			)
+			desc = f"Give the {labels[0]} to the {labels[1]}"
 		elif option.head == "GiveGold":
-			desc = f"Give {parts[2]} gold to the {people.get(int(parts[1]))}"
-		elif option.head == "Destroy":
-			desc = f"Destroy the {items.get(int(parts[1]))}"
+			labels = (people.get(parts[0], f"entity {parts[0]}"), f"{parts[1]} gold")
+			desc = f"Give {labels[1]} to the {labels[0]}"
+		elif option.head == "Destroy" and full:
+			labels = (items.get(parts[0], f"item in slot {parts[0]}"),)
+			desc = f"Destroy the {labels[0]}"
 		else:
 			continue
-		out.append(Plan(option.option_id, "trade", desc, 0))
+		out.append(Plan(option.option_id, "trade", desc, 0, labels=labels))
 	return out

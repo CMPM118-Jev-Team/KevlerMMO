@@ -75,6 +75,10 @@ def test_hunger_matches_the_harness_config(config):
 	assert config.RESOURCE_HEALTH_RESTORE_FRACTION * config.PLAYER_BASE_HEALTH == C.REGEN_PER_TICK
 
 
+def test_inventory_slots_match_the_harness_config(config):
+	assert config.ITEM_INVENTORY_CAPACITY == C.INVENTORY_SLOTS
+
+
 def test_consumable_restore_matches_the_harness_config(config):
 	for level in range(11):
 		assert C.consumable_restore(level) == config.PROFESSION_CONSUMABLE_RESTORE(level)

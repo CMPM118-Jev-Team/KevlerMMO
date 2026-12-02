@@ -36,7 +36,7 @@ from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
 from llm_harness.perception import to_state
-from llm_harness.plans import PLAN_QUESTION, plan_question, plans
+from llm_harness.plans import plan_questions, plans
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
 
@@ -181,7 +181,7 @@ def main() -> int:
 			snaps = [snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive]
 			if args.show_state and not shown:
 				print(json.dumps(to_state(snaps[0]), indent=2))
-				print(json.dumps({PLAN_QUESTION: plan_question(plans(snaps[0]))}, indent=2))
+				print(json.dumps(plan_questions(plans(snaps[0])), indent=2))
 				shown = True
 
 			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))

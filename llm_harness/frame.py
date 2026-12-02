@@ -20,7 +20,7 @@ from llm_harness.perception import (
 	render_map,
 	to_state,
 )
-from llm_harness.plans import PLAN_QUESTION, plan_question, plans
+from llm_harness.plans import plan_questions, plans
 from llm_harness.policy import Decision
 
 FRAME_KEYS = frozenset(
@@ -63,7 +63,7 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 	"""
 	response = decision.response
 	state = decision.state or to_state(snapshot)
-	questions = decision.questions or {PLAN_QUESTION: plan_question(plans(snapshot))}
+	questions = decision.questions or plan_questions(plans(snapshot))
 	return {
 		"tick": snapshot.tick,
 		"horizon": snapshot.horizon,

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from llm_harness.actions import fallback, option_id_for
 from llm_harness.perception import Snapshot, to_state
-from llm_harness.plans import PLAN_QUESTION, WAIT, plan_question, plans
+from llm_harness.plans import PLAN_QUESTION, WAIT, plan_questions, plans, resolve_plan
 from llm_harness.runner import Step, next_step
 from llm_harness.systemone import Response, SystemOneClient
 
@@ -109,20 +109,21 @@ class SystemOnePolicy:
 			)
 		if self.client is None:
 			raise RuntimeError("SystemOnePolicy needs a client when there are plans to choose")
-		questions = {PLAN_QUESTION: plan_question(menu)}
+		questions = plan_questions(menu)
 		response = self.client.system_one(state, questions)
-		choice = response.choice(PLAN_QUESTION)
-		chosen = questions[PLAN_QUESTION]["criteria"]
+		answers = {name: response.choice(name) for name in questions}
+		choice = resolve_plan(answers, menu)
+		descs = {**questions[PLAN_QUESTION]["criteria"], **{p.plan_id: p.desc for p in menu}}
 		extra = {
 			"response": response,
 			"state": state,
 			"questions": questions,
 			"confidence": response.confidence(PLAN_QUESTION),
 		}
-		if choice not in chosen:
+		if choice is None:
 			me.plan_id, me.note = None, "your last answer was not one of the plans"
 			action = fallback(snapshot.options)
-			error = f"answer {choice!r} is not one of the offered plans"
+			error = f"answers {answers!r} are not one of the offered plans"
 			return Decision(
 				action,
 				"model",
@@ -131,7 +132,7 @@ class SystemOnePolicy:
 				trigger=trigger,
 				**extra,
 			)
-		me.plan_id, me.plan_desc, me.since = choice, chosen.get(choice), snapshot.tick
+		me.plan_id, me.plan_desc, me.since = choice, descs.get(choice), snapshot.tick
 		decision = self._follow(snapshot, me, self._continue(snapshot, me), "model", trigger)
 		for key, value in extra.items():
 			setattr(decision, key, value)

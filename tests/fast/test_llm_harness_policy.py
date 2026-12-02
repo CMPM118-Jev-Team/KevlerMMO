@@ -9,7 +9,8 @@ from llm_harness.systemone import Response
 
 
 class StubClient:
-	"""Answers the plan question with the given choices in turn, the last one repeated."""
+	"""Answers with the given choices in turn, the last one repeated. A choice is the plan
+	answer, or a dict of answers by question name for trades and their follow-ups."""
 
 	def __init__(self, *choices: str) -> None:
 		self.choices = list(choices)
@@ -24,7 +25,9 @@ class StubClient:
 		self.states.append(state)
 		self.questions.append(questions)
 		choice = self.choices[min(self.calls - 1, len(self.choices) - 1)]
-		return Response(model="stub", answers={"plan": {"choice": choice, "confidence": 0.8}})
+		picks = choice if isinstance(choice, dict) else {"plan": choice}
+		answers = {name: {"choice": pick, "confidence": 0.8} for name, pick in picks.items()}
+		return Response(model="stub", answers=answers)
 
 
 def view(tick: int, health: int = 100, water=(0, -3), **overrides):
@@ -115,6 +118,25 @@ def test_an_answer_that_is_not_a_plan_is_logged_and_asked_again():
 	bad = policy.act(view(10))
 	assert bad.action == STAY and "not one of the offered plans" in bad.error
 	assert policy.act(view(11)).trigger == "your last answer was not one of the plans"
+
+
+def test_a_trade_is_picked_by_type_then_by_its_details():
+	sells = tuple(
+		Option(f"sell:{s}:{g}", "Sell", {"InventoryItem": s, "Price": g - 1})
+		for s in (0, 1)
+		for g in (10, 50)
+	)
+	items = (Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False))
+	client = StubClient(
+		{"plan": "sell", "sell_item": "1", "sell_price": "50"}, {"plan": "sell", "sell_item": "9"}
+	)
+	policy = SystemOnePolicy(client)
+
+	sold = policy.act(view(10, inventory=items, options=(*MOVES, *sells)))
+	assert (sold.option_id, sold.plan_id) == ("sell:1:50", "sell:1:50")
+	assert set(client.questions[0]) == {"plan", "sell_item", "sell_price"}
+	bad = policy.act(view(11, inventory=items, options=(*MOVES, *sells)))
+	assert bad.action == STAY and "not one of the offered plans" in bad.error
 
 
 def test_nothing_to_choose_is_idle_and_sends_nothing():
