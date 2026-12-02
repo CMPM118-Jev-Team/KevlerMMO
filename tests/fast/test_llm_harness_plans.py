@@ -1,7 +1,7 @@
 from llm_harness_fixtures import MOVES, make_tiles, npc, quiet
 
 from llm_harness.constants import FISH, FOLIAGE, ORE, STONE, WATER
-from llm_harness.perception import Entity, Item, Listing, Option
+from llm_harness.perception import Entity, Item, Listing, Option, describe_entity
 from llm_harness.plans import plan_question, plans
 
 
@@ -91,11 +91,12 @@ def test_market_give_and_destroy_options_become_one_tick_plans():
 			options=options,
 		)
 	)
-	assert got["sell:0:10"].desc == "Sell the spear level 1 for 10 gold"
+	spear, player = "spear level 1, quantity 1", describe_entity(friend)
+	assert got["sell:0:10"].desc == f"Sell the {spear} for 10 gold"
 	assert got["buy:4"].desc == "Buy the ration level 2 for 6 gold"
-	assert got["give:0:3"].desc == "Give the spear level 1 to the player at distance 2"
-	assert got["give_gold:3:1"].desc == "Give 1 gold to the player at distance 2"
-	assert got["destroy:0"].desc == "Destroy the spear level 1"
+	assert got["give:0:3"].desc == f"Give the {spear} to the {player}"
+	assert got["give_gold:3:1"].desc == f"Give 1 gold to the {player}"
+	assert got["destroy:0"].desc == f"Destroy the {spear}"
 	assert {p.kind for p in got.values()} == {"trade"}
 
 

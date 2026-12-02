@@ -190,6 +190,17 @@ def describe_entity(entity: Entity) -> str:
 	return f"{text}, you deal {entity.dmg_out}, it deals {entity.dmg_in}" if kind else text
 
 
+def describe_item(item: Item) -> str:
+	"""One line naming an inventory item."""
+	suffix = ", equipped" if item.equipped else ""
+	return f"{item.name} level {item.level}, quantity {item.quantity}{suffix}"
+
+
+def describe_listing(listing: Listing) -> str:
+	"""One line naming a market listing and its price."""
+	return f"{listing.name} level {listing.level} for {listing.price} gold"
+
+
 def render_map(tiles: tuple[int, ...]) -> str:
 	"""Draw the 15x15 window with ``@`` at the agent's own tile."""
 	expected = MAP_WIDTH * MAP_WIDTH

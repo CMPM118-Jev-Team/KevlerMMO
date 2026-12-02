@@ -18,6 +18,8 @@ from llm_harness.perception import (
 	RATION,
 	Snapshot,
 	describe_entity,
+	describe_item,
+	describe_listing,
 	offset_text,
 	usable_items,
 )
@@ -132,17 +134,16 @@ def _uses(snapshot: Snapshot) -> list[Plan]:
 
 def _trades(snapshot: Snapshot) -> list[Plan]:
 	"""One plan per legal market, give and destroy option; each is a single action."""
-	items = {item.slot: f"{item.name} level {item.level}" for item in snapshot.inventory}
-	listings = {row.index: row for row in snapshot.market}
-	people = {e.index: f"{e.kind} at distance {e.distance}" for e in snapshot.entities}
+	items = {item.slot: describe_item(item) for item in snapshot.inventory}
+	listings = {row.index: describe_listing(row) for row in snapshot.market}
+	people = {e.index: describe_entity(e) for e in snapshot.entities}
 	out = []
 	for option in snapshot.options:
 		parts = option.option_id.split(":")
 		if option.head == "Sell":
 			desc = f"Sell the {items.get(int(parts[1]))} for {parts[2]} gold"
 		elif option.head == "Buy":
-			row = listings.get(int(parts[1]))
-			desc = f"Buy the {row.name} level {row.level} for {row.price} gold" if row else ""
+			desc = f"Buy the {listings.get(int(parts[1]))}"
 		elif option.head == "Give":
 			desc = f"Give the {items.get(int(parts[1]))} to the {people.get(int(parts[2]))}"
 		elif option.head == "GiveGold":
@@ -151,5 +152,5 @@ def _trades(snapshot: Snapshot) -> list[Plan]:
 			desc = f"Destroy the {items.get(int(parts[1]))}"
 		else:
 			continue
-		out.append(Plan(option.option_id, "trade", desc or option.option_id, 0))
+		out.append(Plan(option.option_id, "trade", desc, 0))
 	return out
