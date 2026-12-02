@@ -42,6 +42,12 @@ def test_prompt_strategy_is_selectable(monkeypatch):
 	assert play_systemone.parse_args().prompt_strategy == "full-json"
 
 
+def test_decision_strategy_is_selectable(monkeypatch):
+	monkeypatch.setattr(sys, "argv", ["play_systemone.py", "--decision-strategy", "direct"])
+
+	assert play_systemone.parse_args().decision_strategy == "direct"
+
+
 def test_different_seeds_do_not_all_collide():
 	choices = {
 		seed: play_systemone.FakeClient(seed)

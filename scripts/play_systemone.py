@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Play Neural MMO with a System One decision model such as Jev.
 
-Each agent follows a plan Jev chose; Jev is asked again only when the plan ends,
-the agent takes damage or the plan has run 10 ticks. The state is the compiled
-observation and the question is the plan menu. Agents are queried concurrently,
-so a tick costs at most one round trip of wall time.
+By default each agent follows a plan Jev chose; Jev is asked again only when the
+plan ends, the agent takes damage or the plan has run 10 ticks. With
+``--decision-strategy direct`` Jev picks a legal action every tick instead, for
+distillation. ``--prompt-strategy`` controls how each request is worded. Agents
+are queried concurrently, so a tick costs at most one round trip of wall time.
 
     python scripts/play_systemone.py --agents 8 --ticks 100
     python scripts/play_systemone.py --dry-run --show-state   # no API, no key
@@ -33,9 +34,9 @@ if str(REPO_ROOT) not in sys.path:
 from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
+from llm_harness.decisions import preview_request
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
-from llm_harness.plans import plans
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
@@ -80,6 +81,7 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--task-text", default=DEFAULT_TASK_TEXT)
 	parser.add_argument("--model", default=DEFAULT_MODEL)
 	parser.add_argument("--prompt-strategy", default="full-json")
+	parser.add_argument("--decision-strategy", default="plan")
 	parser.add_argument("--retries", type=int, default=3)
 	parser.add_argument("--concurrency", type=int, default=8)
 	parser.add_argument(
@@ -148,7 +150,11 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
-	policy = SystemOnePolicy(client, strategy=args.prompt_strategy)
+	policy = SystemOnePolicy(
+		client,
+		prompt_strategy=args.prompt_strategy,
+		decision_strategy=args.decision_strategy,
+	)
 
 	out_path = Path(args.out) if args.out else default_out()
 	out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,10 +187,19 @@ def main() -> int:
 
 			snaps = [snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive]
 			if args.show_state and not shown:
-				preview = build(snaps[0], plans(snaps[0]), strategy=args.prompt_strategy)
-				print(json.dumps(preview.state, indent=2))
-				print(json.dumps(preview.questions, indent=2))
-				shown = True
+				request = preview_request(snaps[0], args.decision_strategy)
+				if request is not None:
+					preview = build(
+						snaps[0],
+						request.menu,
+						strategy=args.prompt_strategy,
+						kind=request.kind,
+						trigger=request.trigger,
+						current_plan_desc=request.current_plan_desc,
+					)
+					print(json.dumps(preview.state, indent=2))
+					print(json.dumps(preview.questions, indent=2))
+					shown = True
 
 			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
 			actions = {
@@ -224,6 +239,7 @@ def main() -> int:
 							"terminated": bool(terminated.get(agent_id)),
 							"error": decision.error,
 							"strategy": decision.bundle.name if decision.bundle else None,
+							"decision_strategy": decision.decision_strategy,
 							"state": decision.bundle.state if decision.bundle else None,
 							"questions": decision.bundle.questions if decision.bundle else None,
 							"token_estimate": (

@@ -69,6 +69,13 @@ def test_frame_carries_the_strategy_name():
 	assert set(frame) == FRAME_KEYS
 
 
+def test_frame_carries_the_decision_strategy():
+	frame = build_frame(full_snapshot(), model_decision(decision_strategy="direct"))
+
+	assert frame["decision_strategy"] == "direct"
+	assert set(frame) == FRAME_KEYS
+
+
 def test_frame_rebuilds_display_data_when_no_request_was_sent():
 	frame = build_frame(full_snapshot(), Decision(action={}, source="idle"))
 
