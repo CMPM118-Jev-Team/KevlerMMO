@@ -1,0 +1,1 @@
+Given {{name}}'s current state (including Memory already recalled), how important is this new insight for their upcoming decisions? Insight: {{insight}}

@@ -113,11 +113,13 @@ class SystemOnePolicy:
 		*,
 		use_rules: bool = True,
 		entity_limit: int = 20,
+		enrich_state=None,
 		**thresholds: int,
 	) -> None:
 		self.client = client
 		self.use_rules = use_rules
 		self.entity_limit = entity_limit
+		self.enrich_state = enrich_state
 		self.thresholds = thresholds
 
 	def act(self, snapshot: Snapshot) -> Decision:
@@ -132,6 +134,8 @@ class SystemOnePolicy:
 				)
 
 		state = to_state(snapshot, entity_limit=self.entity_limit)
+		if self.enrich_state is not None:
+			state = self.enrich_state(state)
 		questions = build_questions(snapshot)
 		if not questions:
 			return Decision(

@@ -51,3 +51,7 @@ depends_on = []
 [[modules]]
 path = "torch_compat"
 depends_on = []
+
+[[modules]]
+path = "memory_layer"
+depends_on = []

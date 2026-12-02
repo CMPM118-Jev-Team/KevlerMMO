@@ -104,7 +104,8 @@ class SystemOneClient:
 		key = api_key if api_key is not None else os.environ.get("TYPESAFE_API_KEY", "")
 		if not key and transport is None:
 			raise SystemOneError(
-				"TYPESAFE_API_KEY is not set; export it or pass api_key= to SystemOneClient"
+				"TYPESAFE_API_KEY is not set; put it in .env, export it, "
+				"or pass api_key= to SystemOneClient"
 			)
 		self.model = model
 		self.base_url = base_url.rstrip("/")

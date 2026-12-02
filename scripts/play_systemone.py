@@ -39,6 +39,9 @@ from llm_harness.perception import to_state
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.questions import build_questions
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
+from memory_layer import AgentMemory, MemoryConfig
+from memory_layer.backend import ChatBackend
+from memory_layer.embed import FakeEmbedder
 
 
 class FakeClient:
@@ -111,6 +114,29 @@ def parse_args() -> argparse.Namespace:
 		action="store_true",
 		help="with --debug, exit at the end of the episode instead of keeping the view up",
 	)
+	parser.add_argument(
+		"--memory-recall",
+		type=int,
+		default=0,
+		help="insights to tag onto state; 0 disables memory (default)",
+	)
+	parser.add_argument("--decision-recall", type=int, default=0)
+	parser.add_argument(
+		"--memory-insights",
+		action="store_true",
+		help="synthesize insights via chat when observation bundles fill",
+	)
+	parser.add_argument(
+		"--memory-insight-importance",
+		action="store_true",
+		help="score new insights with Jev (needs TYPESAFE_API_KEY)",
+	)
+	parser.add_argument("--memory-bundle-size", type=int, default=20)
+	parser.add_argument(
+		"--memory-chat-adapter",
+		choices=["openai", "anthropic", "fake"],
+		default="anthropic",
+	)
 	return parser.parse_args()
 
 
@@ -134,6 +160,54 @@ def percentile(values: list[float], fraction: float) -> float:
 	return ordered[min(len(ordered) - 1, int(fraction * (len(ordered) - 1)))]
 
 
+def make_memory_helpers(args, client):
+	"""Return (memories, make_policy) when memory flags are on, else ({}, None)."""
+	if args.memory_recall <= 0 and not args.memory_insights:
+		return {}, None
+	memory_cfg = MemoryConfig(
+		bundle_size=args.memory_bundle_size, top_k=max(1, args.memory_recall or 5)
+	)
+	memory_chat = None
+	if args.memory_insights and args.memory_chat_adapter != "fake":
+		memory_chat = ChatBackend(adapter=args.memory_chat_adapter)
+	memories: dict[int, AgentMemory] = {}
+
+	def make_policy(agent_id: int) -> SystemOnePolicy:
+		def enrich(state: dict) -> dict:
+			mem = memories.setdefault(
+				int(agent_id),
+				AgentMemory(
+					config=memory_cfg,
+					embedder=FakeEmbedder(),
+					chat=memory_chat,
+					score_importance=args.memory_insight_importance,
+					system_one_client=None if args.dry_run else client,
+					name=f"agent-{agent_id}",
+				),
+			)
+			mem.ingest_state(state)
+			if args.memory_insights:
+				mem.maybe_synthesize()
+			if args.memory_recall <= 0:
+				return state
+			you = state.get("you") or {}
+			task = state.get("task") or {}
+			query = (
+				f"task {task.get('text')} hp={you.get('health')} "
+				f"food={you.get('food')} water={you.get('water')}"
+			)
+			return mem.enrich(
+				state,
+				recall=args.memory_recall,
+				decision_recall=args.decision_recall,
+				query_text=query,
+			)
+
+		return SystemOnePolicy(client, use_rules=not args.no_rules, enrich_state=enrich)
+
+	return memories, make_policy
+
+
 def main() -> int:
 	args = parse_args()
 	env = make_env(args.agents, args.ticks, seed=args.seed)
@@ -148,6 +222,7 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
+	memories, make_policy = make_memory_helpers(args, client)
 	policy = SystemOnePolicy(client, use_rules=not args.no_rules)
 
 	out_path = Path(args.out) if args.out else default_out()
@@ -185,7 +260,13 @@ def main() -> int:
 				print(json.dumps(build_questions(snaps[0]), indent=2))
 				shown = True
 
-			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
+			if make_policy is not None:
+				decisions = [
+					safe_act(make_policy(agent_id), snap)
+					for agent_id, snap in zip(alive, snaps, strict=True)
+				]
+			else:
+				decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
 			actions = {
 				agent_id: decision.action
 				for agent_id, decision in zip(alive, decisions, strict=True)
@@ -195,6 +276,9 @@ def main() -> int:
 			ticks += 1
 
 			for agent_id, decision in zip(alive, decisions, strict=True):
+				mem = memories.get(int(agent_id))
+				if mem is not None:
+					mem.record_decision(decision.option_id, rewards.get(agent_id, 0.0))
 				response = decision.response
 				sources[decision.source] = sources.get(decision.source, 0) + 1
 				if response is not None:

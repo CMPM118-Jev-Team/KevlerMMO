@@ -93,7 +93,8 @@ prompt loop:
   potion, step away), then the model.
 - `llm_harness/adapter.py`, `llm_harness/env.py` — the nmmo boundary.
 
-The API key is read from `TYPESAFE_API_KEY`. It is never logged.
+The API key is read from `TYPESAFE_API_KEY` (environment or repo-root `.env`;
+see `.env.example`). It is never logged.
 
 Play an episode:
 

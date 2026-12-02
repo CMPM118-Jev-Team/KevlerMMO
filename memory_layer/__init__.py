@@ -6,11 +6,13 @@ optionally synthesize insights, then ``tag_state`` onto a state dict.
 Public API:
 	MemoryConfig: Caps and ranking knobs.
 	MemoryStore: Per-agent dual store (observations + insights).
-	tag_state: Attach retrieved insights onto a state dict (``recall=0`` = no-op omit).
+	tag_state: Attach retrieved insights onto a state dict (``recall=0`` omits).
+	AgentMemory: Optional runtime used by play scripts.
 """
 
 from memory_layer.config import MemoryConfig
+from memory_layer.pipeline import AgentMemory
 from memory_layer.store import MemoryStore
 from memory_layer.tag import tag_state
 
-__all__ = ["MemoryConfig", "MemoryStore", "tag_state"]
+__all__ = ["AgentMemory", "MemoryConfig", "MemoryStore", "tag_state"]
