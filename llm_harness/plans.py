@@ -40,12 +40,14 @@ USE_VERBS = {RATION: "Eat", POTION: "Drink"}  # anything else is equipped
 
 @dataclass(frozen=True)
 class Plan:
-	"""One choice. ``steps`` is the walk to where it acts, 0 when the agent is there."""
+	"""One choice. ``steps`` is the walk to where it acts, 0 when the agent is there;
+	``target`` is that tile, as an offset from the agent."""
 
 	plan_id: str
 	kind: str
 	desc: str
 	steps: int
+	target: tuple[int, int] = (0, 0)
 
 
 def plans(snapshot: Snapshot) -> tuple[Plan, ...]:
@@ -78,19 +80,21 @@ def _place(tiles, steps: dict, plan_id: str) -> Plan | None:
 	if not spots:
 		return None
 	n, (dr, dc) = spots[0]
-	return Plan(plan_id, plan_id, f"{text}: {_steps(n)}, {offset_text(dr, dc)}", n)
+	return Plan(plan_id, plan_id, f"{text}: {_steps(n)}, {offset_text(dr, dc)}", n, (dr, dc))
 
 
 def _attack(steps: dict, npc) -> Plan | None:
 	"""Walk into attack reach of this creature, then fight it."""
-	in_reach = [
-		n for (r, c), n in steps.items() if max(abs(r - npc.dr), abs(c - npc.dc)) <= C.ATTACK_REACH
-	]
+	in_reach = sorted(
+		(n, spot)
+		for spot, n in steps.items()
+		if max(abs(spot[0] - npc.dr), abs(spot[1] - npc.dc)) <= C.ATTACK_REACH
+	)
 	if not in_reach:
 		return None
-	n = min(in_reach)
+	n, spot = in_reach[0]
 	desc = f"Attack the {describe_entity(npc)}: {_steps(n)}"
-	return Plan(f"attack:{npc.entity_id}", "attack", desc, n)
+	return Plan(f"attack:{npc.entity_id}", "attack", desc, n, spot)
 
 
 def _uses(snapshot: Snapshot) -> list[Plan]:

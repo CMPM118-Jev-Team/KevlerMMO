@@ -1,8 +1,8 @@
-from llm_harness_fixtures import make_tiles
+from llm_harness_fixtures import make_snapshot, make_tiles
 
 from llm_harness.constants import STONE, WATER
-from llm_harness.paths import in_view, material_at, reachable
-from llm_harness.perception import MAP_RADIUS, MAP_WIDTH
+from llm_harness.paths import first_step, in_view, material_at, reachable
+from llm_harness.perception import DIRECTIONS, MAP_RADIUS, MAP_WIDTH, Option
 
 
 def test_open_ground_reaches_every_tile_in_manhattan_steps():
@@ -31,3 +31,11 @@ def test_view_edges_and_material_lookup():
 	assert in_view(MAP_RADIUS, -MAP_RADIUS)
 	assert not in_view(MAP_RADIUS + 1, 0)
 	assert material_at(make_tiles({(-1, 2): WATER}), -1, 2) == WATER
+
+
+def test_first_step_goes_around_walls_and_respects_the_menu():
+	moves = tuple(Option(f"move:{d}", "Move", {"Direction": i}) for i, d in enumerate(DIRECTIONS))
+	wall = make_tiles({(r, 1): STONE for r in range(-6, 3)})
+	assert first_step(make_snapshot(tiles=wall, options=moves), (0, 2)) == "south"
+	assert first_step(make_snapshot(tiles=wall, options=moves[:1]), (0, 2)) is None
+	assert first_step(make_snapshot(tiles=wall, options=moves), (0, 0)) is None
