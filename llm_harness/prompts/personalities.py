@@ -1,16 +1,18 @@
 """Personality enrichers for the System One harness.
 
-A ``Personality`` is data: a name and a description. A
-``PersonalityStyleEnricher`` injects it into a ``PromptContext`` in one of two
-styles, so the two can be compared without changing the decision strategy or the
-state renderer:
+A ``Personality`` is data: a name plus two descriptions. The
+``PersonalityEnricher`` injects it into a ``PromptContext`` in one of two
+styles, so the two can be compared without changing the decision strategy or
+the state renderer:
 
 - ``instruction``: adds a ``"personality"`` section the model treats as rules.
 - ``roleplay``: adds a ``"character"`` section the model treats as identity.
 
-Both styles carry the same underlying data; only the framing differs. The
-enricher does not rewrite the state or the questions: it adds a named section,
-and the renderer or question builder decides whether to use it.
+Each style carries its own description text written for that framing: the
+instruction text tells the model how to act, while the roleplay text gives the
+model a character to inhabit. The enricher does not rewrite the state or the
+questions: it adds a named section, and the renderer or question builder decides
+whether to use it.
 
 Pure: no nmmo, model or network imports.
 """
@@ -33,23 +35,26 @@ class PersonalityStyle(Enum):
 
 @dataclass(frozen=True)
 class Personality:
-	"""One personality: a stable name and a human-readable description."""
+	"""One personality: a stable name with instruction and roleplay descriptions."""
 
 	name: str
-	description: str
+	instruction: str
+	roleplay: str
 
 
 class Personalities:
 	"""A named collection of ``Personality`` objects loaded from JSON.
 
-	The JSON file maps a short label to a description string::
+	The JSON file maps a short label to an object with ``instruction`` and
+	``roleplay`` string fields::
 
-	    {"cautious": "Risk-averse; prefers slow sure outcomes.", ...}
+	    {"cautious": {"instruction": "...", "roleplay": "..."}, ...}
 	"""
 
-	def __init__(self, entries: dict[str, str]) -> None:
+	def __init__(self, entries: dict[str, dict[str, str]]) -> None:
 		self._entries: dict[str, Personality] = {
-			label: Personality(label, desc) for label, desc in entries.items()
+			label: Personality(label, spec["instruction"], spec["roleplay"])
+			for label, spec in entries.items()
 		}
 
 	@classmethod
@@ -77,7 +82,7 @@ def _instruction_block(personality: Personality) -> dict[str, Any]:
 	return {
 		"style": "instruction",
 		"name": personality.name,
-		"rules": personality.description,
+		"rules": personality.instruction,
 	}
 
 
@@ -86,7 +91,7 @@ def _roleplay_block(personality: Personality) -> dict[str, Any]:
 	return {
 		"style": "roleplay",
 		"name": personality.name,
-		"character": personality.description,
+		"character": personality.roleplay,
 	}
 
 
@@ -95,8 +100,9 @@ class PersonalityEnricher:
 	"""Inject one personality into the context under a named section.
 
 	The ``style`` controls the framing: ``instruction`` puts rules under
-	``"personality"``, ``roleplay`` puts character under ``"character"``. Both
-	use the same underlying data, so the only difference is how the model reads it.
+	``"personality"``, ``roleplay`` puts character under ``"character"``. Each
+	style uses its own description text, so the instruction and roleplay framings
+	present different prompts to the model.
 	"""
 
 	personality: Personality

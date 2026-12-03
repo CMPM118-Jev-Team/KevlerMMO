@@ -18,12 +18,20 @@ from llm_harness.prompts.renderers import JsonStateRenderer
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "personalities.json"
 
-CAUTIOUS = Personality("cautious", "Risk-averse; prefers slow sure outcomes.")
-AGGRESSIVE = Personality("aggressive", "Bold and confrontational; acts first.")
+CAUTIOUS = Personality(
+	"cautious",
+	instruction="Risk-averse; prefers slow sure outcomes.",
+	roleplay="You are a survivor who has seen reckless companions fall; you refuse to die for a shortcut.",
+)
+AGGRESSIVE = Personality(
+	"aggressive",
+	instruction="Bold and confrontational; acts first.",
+	roleplay="You are the spark before the fire; hesitation is for people who have never been in a real fight.",
+)
 COLLECTION = Personalities(
 	{
-		"cautious": CAUTIOUS.description,
-		"aggressive": AGGRESSIVE.description,
+		"cautious": {"instruction": CAUTIOUS.instruction, "roleplay": CAUTIOUS.roleplay},
+		"aggressive": {"instruction": AGGRESSIVE.instruction, "roleplay": AGGRESSIVE.roleplay},
 	}
 )
 FILE_COLLECTION = Personalities.from_file(CONFIG)
@@ -42,7 +50,7 @@ def test_instruction_enricher_adds_personality_section():
 	block = bundle.state["personality"]
 	assert block["style"] == "instruction"
 	assert block["name"] == "cautious"
-	assert block["rules"] == CAUTIOUS.description
+	assert block["rules"] == CAUTIOUS.instruction
 
 
 def test_roleplay_enricher_adds_character_section():
@@ -58,10 +66,10 @@ def test_roleplay_enricher_adds_character_section():
 	block = bundle.state["character"]
 	assert block["style"] == "roleplay"
 	assert block["name"] == "cautious"
-	assert block["character"] == CAUTIOUS.description
+	assert block["character"] == CAUTIOUS.roleplay
 
 
-def test_both_styles_carry_the_same_underlying_data():
+def test_each_style_uses_its_own_description():
 	snapshot = make_snapshot()
 
 	instruction = build(
@@ -87,7 +95,9 @@ def test_both_styles_carry_the_same_underlying_data():
 
 	assert instruction.state["personality"]["name"] == "aggressive"
 	assert roleplay.state["character"]["name"] == "aggressive"
-	assert instruction.state["personality"]["rules"] == roleplay.state["character"]["character"]
+	assert instruction.state["personality"]["rules"] == AGGRESSIVE.instruction
+	assert roleplay.state["character"]["character"] == AGGRESSIVE.roleplay
+	assert AGGRESSIVE.instruction != AGGRESSIVE.roleplay
 
 
 def test_make_enricher_resolves_from_a_collection():
@@ -146,7 +156,24 @@ def test_file_personalities_each_produce_instruction_block():
 		block = bundle.state["personality"]
 		assert block["style"] == "instruction", name
 		assert block["name"] == name, name
-		assert block["rules"] == FILE_COLLECTION.get(name).description, name
+		assert block["rules"] == FILE_COLLECTION.get(name).instruction, name
+
+
+def test_file_personalities_each_produce_roleplay_block():
+	snapshot = make_snapshot()
+	for name in FILE_COLLECTION.names:
+		enricher = make_enricher(FILE_COLLECTION, name, PersonalityStyle.roleplay)
+		strategy = PromptStrategy(
+			name, JsonStateRenderer(), {"plan": PlanQuestionBuilder()}, (enricher,)
+		)
+
+		bundle = build(snapshot, plans(snapshot), strategy=strategy)
+
+		assert "character" in bundle.state, name
+		block = bundle.state["character"]
+		assert block["style"] == "roleplay", name
+		assert block["name"] == name, name
+		assert block["character"] == FILE_COLLECTION.get(name).roleplay, name
 
 
 def test_policy_wires_enrichers_into_prompt_strategy():
