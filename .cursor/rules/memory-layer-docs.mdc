@@ -1,0 +1,36 @@
+---
+description: Document memory_layer functions and parameters with doc comments
+globs: memory_layer/**/*.py
+alwaysApply: false
+---
+
+# memory_layer documentation
+
+When writing or changing code under `memory_layer/`:
+
+- Every public function and method gets a docstring that states **what it does** and **when to call it**.
+- Document each non-obvious parameter (units, defaults, empty-input behavior, side effects like refreshing `last_access`).
+- Document return values when they are not obvious (`False` on full buffer, `[]` when bundle not ready, etc.).
+- Prefer short Google-style or one-liner + Args/Returns only when needed; match existing module tone.
+- Do not leave bare `pass` stubs or undocumented public APIs in this package.
+
+```python
+# BAD
+def add_observation(self, text, tick, tags=()):
+    ...
+
+# GOOD
+def add_observation(self, text: str, *, tick: float, tags: Sequence[str] = ()) -> bool:
+    """Add or merge an observation.
+
+    Args:
+        text: Short event sentence.
+        tick: Simulation time used for merge window and ordering.
+        tags: Optional tokens merged into the record's tag set.
+
+    Returns:
+        False when the buffer is full and nothing can be evicted.
+    """
+```
+
+When discussing `memory_layer` code in chat, briefly name the function's role and any parameter the reader must get right (e.g. `recall=0` omits state tagging).

@@ -1,0 +1,10 @@
+noise: irrelevant or wrong for this character right now
+barely related: almost no decision value
+weak background: might matter much later
+mild context: slight situational color
+situationally useful: worth remembering among peers
+clearly useful: should influence near-term priorities
+important: strong signal for trust, danger, or goals
+high stakes: likely to change what they do next
+urgent: near-critical for survival or the research goal
+critical: immediately life-or-goal defining

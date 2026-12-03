@@ -6,6 +6,8 @@ questions are presented. The default ``plan`` strategy asks for a multi-tick
 plan only when needed, while ``direct`` asks for a legal action every tick.
 """
 
+from collections.abc import Callable
+
 from llm_harness.decisions import (
 	DAMAGE_COOLDOWN,
 	INTERVAL,
@@ -35,12 +37,14 @@ class SystemOnePolicy:
 		interval: int = INTERVAL,
 		prompt_strategy: str | PromptStrategy = "full-json",
 		decision_strategy: str | DecisionStrategy = "plan",
+		observe: Callable[[Snapshot], None] | None = None,
 	) -> None:
 		self.client = client
 		self.entity_limit = entity_limit
 		self.interval = interval
 		self.prompt_strategy = prompt_strategy
 		self.decision_strategy = decision_strategy
+		self.observe = observe
 		self.decision = get_decision_strategy(decision_strategy)
 		prompt = get_prompt_strategy(prompt_strategy)
 		kind = self.decision.question_kind
@@ -53,6 +57,8 @@ class SystemOnePolicy:
 
 	def act(self, snapshot: Snapshot) -> Decision:
 		"""Decide one tick for one agent."""
+		if self.observe is not None:
+			self.observe(snapshot)
 		state = self.states.setdefault(snapshot.agent_id, self.decision.new_state())
 		request = self.decision.request(
 			snapshot, state, interval=self.interval, damage_cooldown=DAMAGE_COOLDOWN
@@ -79,6 +85,7 @@ class SystemOnePolicy:
 			trigger=request.trigger,
 			current_plan_desc=request.current_plan_desc,
 		)
+		if self.client is None:
 			raise RuntimeError(
 				"SystemOnePolicy needs a client when the decision strategy requests a model call"
 			)

@@ -1,0 +1,98 @@
+[
+	{
+		"name": "ally_gifted_food",
+		"character": "Bram",
+		"personality": "Cautious and risk-averse. Prefers safe choices and looks after allies when it does not put him in danger.",
+		"notes": "Should surface trust / social debt toward Cleo, not restating each gift.",
+		"observations": [
+			"Cleo came within 12 tiles",
+			"Cleo gave 2 crop to Bram",
+			"Cleo is chopping tree_4",
+			"Bram ate crop",
+			"Cleo gave 1 meat to Bram",
+			"night fell",
+			"Cleo is resting"
+		]
+	},
+	{
+		"name": "monster_hits_then_ally_flees",
+		"character": "Ada",
+		"personality": "Aggressive and confrontational. Willing to fight when threatened.",
+		"notes": "Danger + ally unreliability; should not only list hits.",
+		"prior_insights": [
+			"Bram often flees when monsters appear"
+		],
+		"recent_decisions": [
+			"12:04 attack monster_2",
+			"12:09 ask for help (protection)"
+		],
+		"observations": [
+			"monster_2 came within 12 tiles",
+			"monster_2 hit Ada",
+			"monster_2 hit Ada (x3)",
+			"Bram is fleeing",
+			"Bram declined Ada's request for protection",
+			"Bram came within 12 tiles",
+			"Ada is attacking monster_2",
+			"monster_2 died",
+			"Bram is resting"
+		]
+	},
+	{
+		"name": "help_request_declined",
+		"character": "Bram",
+		"personality": "Cautious and risk-averse. Prefers safe choices and looks after allies when it does not put him in danger.",
+		"notes": "Should notice Cleo refused food help by name.",
+		"prior_insights": [
+			"Cleo has shared food with Bram before"
+		],
+		"recent_decisions": [
+			"08:10 ask for help (food)"
+		],
+		"observations": [
+			"Bram asked for help (food)",
+			"Cleo declined Bram's request for food",
+			"Ada is helping Bram (food)",
+			"Ada gave 1 meat to Bram",
+			"night fell"
+		]
+	},
+	{
+		"name": "routine_chop_mine_loop",
+		"character": "Cleo",
+		"personality": "Farmer. Prefers steady gathering and planting over fights.",
+		"notes": "Low-stakes routine; insights should stay sparse or about resource progress.",
+		"observations": [
+			"Cleo is chopping tree_1",
+			"Cleo finished chopping tree_1",
+			"tree_1 was removed",
+			"Cleo is mining rock_2",
+			"Cleo finished mining rock_2",
+			"rock_2 was removed",
+			"Cleo is chopping tree_3",
+			"Cleo finished chopping tree_3",
+			"Cleo crafted seeds",
+			"Cleo is planting"
+		]
+	},
+	{
+		"name": "mixed_research_progress",
+		"character": "Dax",
+		"personality": "Researcher. Focused on delivering wood, ore and food to the station.",
+		"notes": "Goal-oriented summary: missing food / path to a research set.",
+		"observations": [
+			"Dax is chopping tree_8",
+			"Dax finished chopping tree_8",
+			"Dax is mining rock_1",
+			"Dax finished mining rock_1",
+			"deer_3 came within 12 tiles",
+			"Dax is hunting deer_3",
+			"Dax got meat from deer_3",
+			"Ada is delivering research",
+			"research progress advanced",
+			"Dax walked toward the research station",
+			"night fell",
+			"monster_1 came within 12 tiles"
+		]
+	}
+]

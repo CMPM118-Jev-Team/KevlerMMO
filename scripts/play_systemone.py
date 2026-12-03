@@ -24,6 +24,7 @@ import random
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 
@@ -34,12 +35,20 @@ if str(REPO_ROOT) not in sys.path:
 from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
+from llm_harness.decision_log import decision_log_row
 from llm_harness.decisions import preview_request
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
+from llm_harness.perception import to_state
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
+from llm_harness.prompts import get as get_prompt_strategy
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
+from memory_layer import AgentMemory, MemoryConfig, MemoryEnricher
+from memory_layer.backend import ChatBackend, HttpEmbedder
+from memory_layer.debug_log import MemoryDebugLog
+from memory_layer.embed import FakeEmbedder
+from memory_layer.usage import UsageTotals, estimate_usd
 
 
 class FakeClient:
@@ -93,6 +102,11 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument(
 		"--out", default=None, help="JSONL log path; default runs/systemone-<ts>.jsonl"
 	)
+	parser.add_argument(
+		"--log-jev",
+		action="store_true",
+		help="include state, questions, and answers (with confidences) in the JSONL log",
+	)
 	parser.add_argument("--dry-run", action="store_true", help="no API call, no key needed")
 	parser.add_argument(
 		"--show-state", action="store_true", help="print the first state and questions"
@@ -112,6 +126,64 @@ def parse_args() -> argparse.Namespace:
 		"--no-hold",
 		action="store_true",
 		help="with --debug, exit at the end of the episode instead of keeping the view up",
+	)
+	parser.add_argument(
+		"--memory-recall",
+		type=int,
+		default=0,
+		help="insights to tag onto state; 0 disables memory (default)",
+	)
+	parser.add_argument("--decision-recall", type=int, default=0)
+	parser.add_argument(
+		"--memory-insights",
+		action="store_true",
+		help="synthesize insights via chat when observation bundles fill",
+	)
+	parser.add_argument(
+		"--memory-insight-importance",
+		action="store_true",
+		help="score new insights with Jev (needs TYPESAFE_API_KEY)",
+	)
+	parser.add_argument("--memory-bundle-size", type=int, default=20)
+	parser.add_argument(
+		"--memory-chat-adapter",
+		choices=["openai", "anthropic", "fake"],
+		default="anthropic",
+	)
+	parser.add_argument(
+		"--memory-embed",
+		choices=["fake", "ollama"],
+		default="fake",
+		help="embedding backend for insight retrieval",
+	)
+	parser.add_argument(
+		"--memory-debug",
+		action="store_true",
+		help="write observations/insight prompts/tags under runs/memory-<stamp>/",
+	)
+	parser.add_argument(
+		"--memory-input-price-per-million",
+		type=float,
+		default=0.10,
+		help="USD per million insight-chat input tokens (Haiku 5.5 ≤100k)",
+	)
+	parser.add_argument(
+		"--memory-output-price-per-million",
+		type=float,
+		default=0.50,
+		help="USD per million insight-chat output tokens (Haiku 5.5 ≤100k)",
+	)
+	parser.add_argument(
+		"--memory-cache-write-multiplier",
+		type=float,
+		default=1.25,
+		help="price multiplier for cache_creation_input_tokens (Anthropic 5m ephemeral)",
+	)
+	parser.add_argument(
+		"--memory-cache-read-multiplier",
+		type=float,
+		default=0.1,
+		help="price multiplier for cache_read_input_tokens",
 	)
 	return parser.parse_args()
 
@@ -136,6 +208,104 @@ def percentile(values: list[float], fraction: float) -> float:
 	return ordered[min(len(ordered) - 1, int(fraction * (len(ordered) - 1)))]
 
 
+def print_memory_chat_cost(memories: dict, args) -> None:
+	"""Print insight-chat token totals and estimated USD, if any jobs ran."""
+	memory_usage = UsageTotals()
+	for mem in memories.values():
+		memory_usage = memory_usage.add(mem.chat_usage)
+	if not memory_usage.jobs:
+		return
+	memory_cost = estimate_usd(
+		memory_usage,
+		input_per_m=args.memory_input_price_per_million,
+		output_per_m=args.memory_output_price_per_million,
+		cache_write_mult=args.memory_cache_write_multiplier,
+		cache_read_mult=args.memory_cache_read_multiplier,
+	)
+	print(
+		f"memory chat: {memory_usage.jobs} jobs, "
+		f"input {memory_usage.input_tokens:,}, "
+		f"cache_write {memory_usage.cache_creation_input_tokens:,}, "
+		f"cache_read {memory_usage.cache_read_input_tokens:,}, "
+		f"output {memory_usage.output_tokens:,}, "
+		f"estimated cost ${memory_cost:.4f}"
+	)
+
+
+def make_memory_helpers(args, client, debug_log=None):
+	"""Return (memories, make_policy) when memory flags are on, else ({}, None)."""
+	if args.memory_recall <= 0 and not args.memory_insights:
+		return {}, None
+	memory_cfg = MemoryConfig(
+		bundle_size=args.memory_bundle_size, top_k=max(1, args.memory_recall or 5)
+	)
+	memory_chat = None
+	if args.memory_insights and args.memory_chat_adapter != "fake":
+		memory_chat = ChatBackend(adapter=args.memory_chat_adapter)
+	memories: dict[int, AgentMemory] = {}
+	policies: dict[int, SystemOnePolicy] = {}
+
+	def _memory(agent_id: int) -> AgentMemory:
+		return memories.setdefault(
+			int(agent_id),
+			AgentMemory(
+				config=memory_cfg,
+				embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
+				chat=memory_chat,
+				score_importance=args.memory_insight_importance,
+				system_one_client=None if args.dry_run else client,
+				name=f"agent-{agent_id}",
+				debug_log=debug_log,
+			),
+		)
+
+	def make_policy(agent_id: int) -> SystemOnePolicy:
+		aid = int(agent_id)
+		if aid in policies:
+			return policies[aid]
+
+		def observe(snapshot) -> None:
+			mem = _memory(snapshot.agent_id)
+			state = to_state(snapshot)
+			mem.ingest_state(state)
+			if args.memory_insights:
+				mem.maybe_synthesize()
+
+		base = get_prompt_strategy(args.prompt_strategy)
+		enrichers = base.enrichers
+		if args.memory_recall > 0:
+			enrichers = (
+				*enrichers,
+				MemoryEnricher(
+					_memory(aid),
+					recall=args.memory_recall,
+					decision_recall=args.decision_recall,
+				),
+			)
+		prompt_strategy = (
+			replace(base, enrichers=enrichers) if enrichers is not base.enrichers else base
+		)
+		policies[aid] = SystemOnePolicy(
+			client,
+			prompt_strategy=prompt_strategy,
+			decision_strategy=args.decision_strategy,
+			observe=observe,
+		)
+		return policies[aid]
+
+	return memories, make_policy
+
+
+def collect_decisions(alive, snaps, *, pool, policy, make_policy):
+	"""Run one tick of decisions for every living agent."""
+	if make_policy is not None:
+		return [
+			safe_act(make_policy(agent_id), snap)
+			for agent_id, snap in zip(alive, snaps, strict=True)
+		]
+	return list(pool.map(lambda snap: safe_act(policy, snap), snaps))
+
+
 def main() -> int:
 	args = parse_args()
 	env = make_env(args.agents, args.ticks, seed=args.seed)
@@ -150,6 +320,11 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
+	memory_debug = None
+	if args.memory_debug:
+		memory_debug = MemoryDebugLog(REPO_ROOT)
+		print(f"memory debug: {memory_debug.path}", flush=True)
+	memories, make_policy = make_memory_helpers(args, client, debug_log=memory_debug)
 	policy = SystemOnePolicy(
 		client,
 		prompt_strategy=args.prompt_strategy,
@@ -201,7 +376,9 @@ def main() -> int:
 					print(json.dumps(preview.questions, indent=2))
 					shown = True
 
-			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
+			decisions = collect_decisions(
+				alive, snaps, pool=pool, policy=policy, make_policy=make_policy
+			)
 			actions = {
 				agent_id: decision.action
 				for agent_id, decision in zip(alive, decisions, strict=True)
@@ -211,6 +388,9 @@ def main() -> int:
 			ticks += 1
 
 			for agent_id, decision in zip(alive, decisions, strict=True):
+				mem = memories.get(int(agent_id))
+				if mem is not None:
+					mem.record_decision(decision.option_id, rewards.get(agent_id, 0.0))
 				response = decision.response
 				sources[decision.source] = sources.get(decision.source, 0) + 1
 				if response is not None:
@@ -222,30 +402,14 @@ def main() -> int:
 				truncations += int(bool(truncated.get(agent_id)))
 				out.write(
 					json.dumps(
-						{
-							"tick": ticks,
-							"agent": int(agent_id),
-							"source": decision.source,
-							"option": decision.option_id,
-							"plan": decision.plan_id,
-							"trigger": decision.trigger,
-							"action": decision.action,
-							"confidence": decision.confidence,
-							"model": response.model if response else None,
-							"input_tokens": response.input_tokens if response else 0,
-							"output_tokens": response.output_tokens if response else 0,
-							"latency_ms": round(response.latency_ms, 1) if response else None,
-							"reward": round(float(rewards.get(agent_id, 0.0)), 4),
-							"terminated": bool(terminated.get(agent_id)),
-							"error": decision.error,
-							"strategy": decision.bundle.name if decision.bundle else None,
-							"decision_strategy": decision.decision_strategy,
-							"state": decision.bundle.state if decision.bundle else None,
-							"questions": decision.bundle.questions if decision.bundle else None,
-							"token_estimate": (
-								decision.bundle.token_estimate if decision.bundle else None
-							),
-						}
+						decision_log_row(
+							tick=ticks,
+							agent_id=int(agent_id),
+							decision=decision,
+							reward=rewards.get(agent_id, 0.0),
+							terminated=bool(terminated.get(agent_id)),
+							log_jev=args.log_jev,
+						)
 					)
 					+ "\n"
 				)
@@ -267,6 +431,7 @@ def main() -> int:
 		f"calls {calls}, input tokens {input_tokens:,}, output tokens {output_tokens:,}, "
 		f"estimated input cost ${cost:.4f}"
 	)
+	print_memory_chat_cost(memories, args)
 	if latencies:
 		print(
 			f"latency p50 {median(latencies):.0f} ms, p95 {percentile(latencies, 0.95):.0f} ms, "
