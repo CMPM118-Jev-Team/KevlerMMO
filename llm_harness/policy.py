@@ -70,6 +70,10 @@ class SystemOnePolicy:
 
 	def _ask(self, snapshot: Snapshot, state: object, request) -> Decision:
 		"""Build the prompt, ask the model once, and resolve its answer."""
+		if self.client is None:
+			raise RuntimeError(
+				"SystemOnePolicy needs a client when the decision strategy requests a model call"
+			)
 		bundle = build_prompt(
 			snapshot,
 			request.menu,
@@ -79,9 +83,6 @@ class SystemOnePolicy:
 			trigger=request.trigger,
 			current_plan_desc=request.current_plan_desc,
 		)
-			raise RuntimeError(
-				"SystemOnePolicy needs a client when the decision strategy requests a model call"
-			)
 		response = self.client.system_one(bundle.state, bundle.questions)
 		decision = self.decision.resolve(snapshot, state, request, response, bundle.questions)
 		decision.trigger = request.trigger

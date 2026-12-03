@@ -6,6 +6,13 @@ personality, plug into the same interfaces without changing the policy.
 """
 
 from llm_harness.prompts.context import PromptContext
+from llm_harness.prompts.personalities import (
+	Personalities,
+	Personality,
+	PersonalityEnricher,
+	PersonalityStyle,
+	make_enricher,
+)
 from llm_harness.prompts.questions import ActionQuestionBuilder, QuestionBuilder
 from llm_harness.prompts.renderers import StateRenderer
 from llm_harness.prompts.strategies import (
@@ -21,6 +28,10 @@ from llm_harness.prompts.strategies import (
 __all__ = [
 	"ActionQuestionBuilder",
 	"ContextEnricher",
+	"Personalities",
+	"Personality",
+	"PersonalityEnricher",
+	"PersonalityStyle",
 	"PromptBundle",
 	"PromptContext",
 	"PromptStrategy",
@@ -29,5 +40,6 @@ __all__ = [
 	"build",
 	"build_variants",
 	"get",
+	"make_enricher",
 	"register",
 ]
