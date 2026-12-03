@@ -38,7 +38,6 @@ class SystemOnePolicy:
 		prompt_strategy: str | PromptStrategy = "full-json",
 		decision_strategy: str | DecisionStrategy = "plan",
 		observe: Callable[[Snapshot], None] | None = None,
-		enrich_state: Callable[[dict], dict] | None = None,
 	) -> None:
 		self.client = client
 		self.entity_limit = entity_limit
@@ -46,7 +45,6 @@ class SystemOnePolicy:
 		self.prompt_strategy = prompt_strategy
 		self.decision_strategy = decision_strategy
 		self.observe = observe
-		self.enrich_state = enrich_state
 		self.decision = get_decision_strategy(decision_strategy)
 		prompt = get_prompt_strategy(prompt_strategy)
 		kind = self.decision.question_kind
@@ -91,14 +89,11 @@ class SystemOnePolicy:
 			raise RuntimeError(
 				"SystemOnePolicy needs a client when the decision strategy requests a model call"
 			)
-		prompt_state = bundle.state
-		if self.enrich_state is not None:
-			prompt_state = self.enrich_state(prompt_state)
-		response = self.client.system_one(prompt_state, bundle.questions)
+		response = self.client.system_one(bundle.state, bundle.questions)
 		decision = self.decision.resolve(snapshot, state, request, response, bundle.questions)
 		decision.trigger = request.trigger
 		decision.response = response
-		decision.state = prompt_state
+		decision.state = bundle.state
 		decision.questions = bundle.questions
 		decision.bundle = bundle
 		return decision

@@ -48,3 +48,21 @@ def test_enrichers_run_in_declared_order():
 
 	assert set(bundle.state) >= {"memory", "personality"}
 	assert bundle.state["personality"] == "cautious"
+
+
+def test_full_json_with_memory_enricher_includes_lines():
+	"""Real MemoryEnricher plugs into a cloned full-json strategy."""
+	from dataclasses import replace
+
+	from llm_harness.prompts import get
+	from memory_layer import AgentMemory, MemoryEnricher
+	from memory_layer.embed import FakeEmbedder
+
+	mem = AgentMemory(embedder=FakeEmbedder())
+	text = "food scarce north"
+	mem.store.add_insight(text, tick=1, embedding=mem.embedder.embed([text])[0], importance=5)
+	base = get("full-json")
+	strategy = replace(base, enrichers=(*base.enrichers, MemoryEnricher(mem, recall=1)))
+	snapshot = make_snapshot()
+	bundle = build(snapshot, plans(snapshot), strategy=strategy)
+	assert bundle.state["memory"]["lines"] == [text]

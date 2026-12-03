@@ -24,6 +24,7 @@ import random
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 
@@ -41,8 +42,9 @@ from llm_harness.frame import build_frame
 from llm_harness.perception import to_state
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
+from llm_harness.prompts import get as get_prompt_strategy
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
-from memory_layer import AgentMemory, MemoryConfig
+from memory_layer import AgentMemory, MemoryConfig, MemoryEnricher
 from memory_layer.backend import ChatBackend, HttpEmbedder
 from memory_layer.debug_log import MemoryDebugLog
 from memory_layer.embed import FakeEmbedder
@@ -269,29 +271,25 @@ def make_memory_helpers(args, client, debug_log=None):
 			if args.memory_insights:
 				mem.maybe_synthesize()
 
-		def enrich(state: dict) -> dict:
-			if args.memory_recall <= 0:
-				return state
-			mem = _memory(aid)
-			you = state.get("you") or {}
-			task = state.get("task") or {}
-			query = (
-				f"task {task.get('text')} hp={you.get('health')} "
-				f"food={you.get('food')} water={you.get('water')}"
+		base = get_prompt_strategy(args.prompt_strategy)
+		enrichers = base.enrichers
+		if args.memory_recall > 0:
+			enrichers = (
+				*enrichers,
+				MemoryEnricher(
+					_memory(aid),
+					recall=args.memory_recall,
+					decision_recall=args.decision_recall,
+				),
 			)
-			return mem.enrich(
-				state,
-				recall=args.memory_recall,
-				decision_recall=args.decision_recall,
-				query_text=query,
-			)
-
+		prompt_strategy = (
+			replace(base, enrichers=enrichers) if enrichers is not base.enrichers else base
+		)
 		policies[aid] = SystemOnePolicy(
 			client,
-			prompt_strategy=args.prompt_strategy,
+			prompt_strategy=prompt_strategy,
 			decision_strategy=args.decision_strategy,
 			observe=observe,
-			enrich_state=enrich,
 		)
 		return policies[aid]
 
