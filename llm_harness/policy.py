@@ -6,6 +6,8 @@ questions are presented. The default ``plan`` strategy asks for a multi-tick
 plan only when needed, while ``direct`` asks for a legal action every tick.
 """
 
+from dataclasses import replace as replace_dataclass
+
 from llm_harness.decisions import (
 	DAMAGE_COOLDOWN,
 	INTERVAL,
@@ -18,6 +20,7 @@ from llm_harness.decisions import (
 from llm_harness.perception import Snapshot
 from llm_harness.prompts import PromptStrategy
 from llm_harness.prompts import get as get_prompt_strategy
+from llm_harness.prompts.strategies import ContextEnricher
 from llm_harness.prompts.strategies import build as build_prompt
 from llm_harness.systemone import SystemOneClient
 
@@ -35,14 +38,17 @@ class SystemOnePolicy:
 		interval: int = INTERVAL,
 		prompt_strategy: str | PromptStrategy = "full-json",
 		decision_strategy: str | DecisionStrategy = "plan",
+		enrichers: tuple[ContextEnricher, ...] = (),
 	) -> None:
 		self.client = client
 		self.entity_limit = entity_limit
 		self.interval = interval
-		self.prompt_strategy = prompt_strategy
 		self.decision_strategy = decision_strategy
 		self.decision = get_decision_strategy(decision_strategy)
 		prompt = get_prompt_strategy(prompt_strategy)
+		if enrichers:
+			prompt = replace_dataclass(prompt, enrichers=prompt.enrichers + enrichers)
+		self.prompt_strategy = prompt
 		kind = self.decision.question_kind
 		if kind not in prompt.question_builders:
 			raise ValueError(

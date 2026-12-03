@@ -147,3 +147,20 @@ def test_file_personalities_each_produce_instruction_block():
 		assert block["style"] == "instruction", name
 		assert block["name"] == name, name
 		assert block["rules"] == FILE_COLLECTION.get(name).description, name
+
+
+def test_policy_wires_enrichers_into_prompt_strategy():
+	from llm_harness.policy import SystemOnePolicy
+
+	enricher = PersonalityEnricher(CAUTIOUS, PersonalityStyle.instruction)
+	policy = SystemOnePolicy(enrichers=(enricher,))
+
+	assert enricher in policy.prompt_strategy.enrichers
+	assert len(policy.prompt_strategy.enrichers) == 1
+
+
+def test_policy_without_enrichers_keeps_default_strategy():
+	from llm_harness.policy import SystemOnePolicy
+
+	policy = SystemOnePolicy()
+	assert policy.prompt_strategy.enrichers == ()

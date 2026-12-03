@@ -82,6 +82,17 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--model", default=DEFAULT_MODEL)
 	parser.add_argument("--prompt-strategy", default="full-json")
 	parser.add_argument("--decision-strategy", default="plan")
+	parser.add_argument(
+		"--personality",
+		default=None,
+		help="personality label from config/personalities.json (e.g. cautious, aggressive)",
+	)
+	parser.add_argument(
+		"--personality-style",
+		default="instruction",
+		choices=["instruction", "roleplay"],
+		help="how to frame the personality in the prompt (default: instruction)",
+	)
 	parser.add_argument("--retries", type=int, default=3)
 	parser.add_argument("--concurrency", type=int, default=8)
 	parser.add_argument(
@@ -150,10 +161,23 @@ def main() -> int:
 			print(f"error: {exc}", file=sys.stderr)
 			return 2
 
+	enrichers: tuple = ()
+	if args.personality:
+		from llm_harness.prompts.personalities import (
+			Personalities,
+			PersonalityStyle,
+			make_enricher,
+		)
+
+		personalities = Personalities.from_file(REPO_ROOT / "config" / "personalities.json")
+		style = PersonalityStyle(args.personality_style)
+		enrichers = (make_enricher(personalities, args.personality, style),)
+
 	policy = SystemOnePolicy(
 		client,
 		prompt_strategy=args.prompt_strategy,
 		decision_strategy=args.decision_strategy,
+		enrichers=enrichers,
 	)
 
 	out_path = Path(args.out) if args.out else default_out()
@@ -192,7 +216,7 @@ def main() -> int:
 					preview = build(
 						snaps[0],
 						request.menu,
-						strategy=args.prompt_strategy,
+						strategy=policy.prompt_strategy,
 						kind=request.kind,
 						trigger=request.trigger,
 						current_plan_desc=request.current_plan_desc,
