@@ -5,6 +5,9 @@ from llm_harness.actions import STAY
 from llm_harness.constants import WATER
 from llm_harness.perception import Item, Option
 from llm_harness.policy import SystemOnePolicy
+from llm_harness.prompts import PromptContext, PromptStrategy
+from llm_harness.prompts.questions import PlanQuestionBuilder
+from llm_harness.prompts.renderers import JsonStateRenderer
 from llm_harness.systemone import Response
 
 
@@ -41,6 +44,10 @@ def test_asks_once_then_follows_the_plan_without_asking():
 	assert (first.source, first.plan_id, first.option_id) == ("model", "drink", "move:west")
 	assert first.trigger == "you have no plan"
 	assert client.states[0]["plan"] == {"asked_because": "you have no plan", "current": None}
+	assert first.bundle is not None
+	assert first.bundle.name == "full-json"
+	assert first.bundle.state == client.states[0]
+	assert first.bundle.questions == client.questions[0]
 
 	second = policy.act(view(11))
 	assert (second.source, second.plan_id, second.trigger) == ("plan", "drink", None)
@@ -130,3 +137,18 @@ def test_nothing_to_choose_is_idle_and_sends_nothing():
 def test_a_model_client_is_required_when_plans_exist():
 	with pytest.raises(RuntimeError, match="needs a client"):
 		SystemOnePolicy().act(view(10))
+
+
+def test_a_selected_strategy_enriches_the_bundle():
+	class Marker:
+		def enrich(self, context: PromptContext, snapshot) -> None:
+			context.merge("marker", snapshot.tick)
+
+	strategy = PromptStrategy(
+		"marked", JsonStateRenderer(), {"plan": PlanQuestionBuilder()}, (Marker(),)
+	)
+	decision = SystemOnePolicy(StubClient("drink"), prompt_strategy=strategy).act(view(10))
+
+	assert decision.bundle is not None
+	assert decision.bundle.name == "marked"
+	assert decision.bundle.state["marker"] == 10

@@ -388,7 +388,7 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 			"legend": MAP_LEGEND,
 			"rows": render_map(snapshot.tiles).splitlines(),
 		},
-		"entities": [_entity_state(entity) for entity in snapshot.entities[:entity_limit]],
+		"entities": [entity_state(entity) for entity in snapshot.entities[:entity_limit]],
 		"inventory": [item_state(item) for item in snapshot.inventory],
 		"market": [listing_state(listing) for listing in snapshot.market],
 		"legal": legal_view(snapshot.options),
@@ -396,7 +396,7 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 	}
 
 
-def _entity_state(entity: Entity) -> dict:
+def entity_state(entity: Entity) -> dict:
 	return {
 		"target": entity.index,
 		"kind": entity.kind,

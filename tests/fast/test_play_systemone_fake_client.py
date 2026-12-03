@@ -1,6 +1,7 @@
 """The FakeClient answers must not depend on thread scheduling or call grouping."""
 
 import importlib.util
+import sys
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "play_systemone.py"
@@ -33,6 +34,18 @@ def test_same_seed_answers_are_repeatable_under_any_call_order():
 	assert one["q1"] == two["q1"]
 	assert one["q2"] == two["q2"]
 	assert one["q3"] == two["q3"]
+
+
+def test_prompt_strategy_is_selectable(monkeypatch):
+	monkeypatch.setattr(sys, "argv", ["play_systemone.py", "--prompt-strategy", "full-json"])
+
+	assert play_systemone.parse_args().prompt_strategy == "full-json"
+
+
+def test_decision_strategy_is_selectable(monkeypatch):
+	monkeypatch.setattr(sys, "argv", ["play_systemone.py", "--decision-strategy", "direct"])
+
+	assert play_systemone.parse_args().decision_strategy == "direct"
 
 
 def test_different_seeds_do_not_all_collide():
