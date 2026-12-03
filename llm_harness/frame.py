@@ -20,8 +20,8 @@ from llm_harness.perception import (
 	render_map,
 	to_state,
 )
+from llm_harness.plans import PLAN_QUESTION, plan_question, plans
 from llm_harness.policy import Decision
-from llm_harness.questions import build_questions
 
 FRAME_KEYS = frozenset(
 	{
@@ -29,6 +29,7 @@ FRAME_KEYS = frozenset(
 		"agent",
 		"answers",
 		"confidence",
+		"decision_strategy",
 		"entities",
 		"error",
 		"horizon",
@@ -40,13 +41,16 @@ FRAME_KEYS = frozenset(
 		"model",
 		"option",
 		"output_tokens",
+		"plan",
 		"questions",
 		"request_sent",
 		"reward",
 		"source",
 		"state",
+		"strategy",
 		"task",
 		"tick",
+		"trigger",
 		"you",
 	}
 )
@@ -55,13 +59,26 @@ FRAME_KEYS = frozenset(
 def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 	"""One JSON-ready frame for the debug view.
 
-	Rules and idle ticks never made a request. Their ``state`` and ``questions``
-	are built here for display and ``request_sent`` is False, so the page does
-	not imply the model saw something it did not.
+	Ticks that only followed a plan, idle ticks and failed requests sent nothing. Their
+	``state`` and ``questions`` are built here for display and ``request_sent`` is False,
+	so the page does not imply the model saw something it did not.
 	"""
 	response = decision.response
-	state = decision.state or to_state(snapshot)
-	questions = decision.questions or build_questions(snapshot)
+	bundle = decision.bundle
+	state = bundle.state if bundle else (decision.state or to_state(snapshot))
+	questions = (
+		bundle.questions
+		if bundle
+		else (
+			decision.questions
+			if decision.questions
+			else (
+				{}
+				if decision.decision_strategy == "direct"
+				else {PLAN_QUESTION: plan_question(plans(snapshot))}
+			)
+		)
+	)
 	return {
 		"tick": snapshot.tick,
 		"horizon": snapshot.horizon,
@@ -88,7 +105,10 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 		"action": decision.action,
 		"option": decision.option_id,
 		"source": decision.source,
+		"plan": decision.plan_id,
+		"trigger": decision.trigger,
 		"confidence": decision.confidence,
+		"decision_strategy": decision.decision_strategy,
 		"error": decision.error,
 		"model": response.model if response else None,
 		"answers": dict(response.answers) if response else {},
@@ -97,6 +117,7 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 		"output_tokens": response.output_tokens if response else 0,
 		"state": state,
 		"questions": questions,
+		"strategy": bundle.name if bundle else None,
 		"request_sent": response is not None,
 	}
 

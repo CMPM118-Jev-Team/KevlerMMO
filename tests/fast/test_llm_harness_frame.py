@@ -4,7 +4,9 @@ from llm_harness_fixtures import full_snapshot
 
 from llm_harness.frame import FRAME_KEYS, build_frame
 from llm_harness.perception import Entity, to_state
+from llm_harness.plans import plans
 from llm_harness.policy import Decision
+from llm_harness.prompts import build
 from llm_harness.systemone import Response
 
 ANSWERS = {
@@ -45,7 +47,7 @@ def test_frame_carries_the_exact_request_and_response():
 	frame = build_frame(snapshot, decision)
 
 	assert frame["state"]["you"]["health"] == 100
-	assert frame["questions"]["action"]["type"] == "choice"
+	assert frame["questions"]["plan"]["type"] == "choice"
 	assert frame["answers"] == ANSWERS
 	assert frame["request_sent"] is True
 	assert frame["model"] == "jev-1.14.0"
@@ -57,15 +59,33 @@ def test_frame_carries_the_exact_request_and_response():
 	assert frame["source"] == "model"
 
 
-def test_frame_rebuilds_display_data_when_a_rule_skipped_the_request():
-	frame = build_frame(full_snapshot(), Decision(action={}, source="rules"))
+def test_frame_carries_the_strategy_name():
+	snapshot = full_snapshot()
+	decision = model_decision(bundle=build(snapshot, plans(snapshot)))
+
+	frame = build_frame(snapshot, decision)
+
+	assert frame["strategy"] == "full-json"
+	assert set(frame) == FRAME_KEYS
+
+
+def test_frame_carries_the_decision_strategy():
+	frame = build_frame(full_snapshot(), model_decision(decision_strategy="direct"))
+
+	assert frame["decision_strategy"] == "direct"
+	assert set(frame) == FRAME_KEYS
+
+
+def test_frame_rebuilds_display_data_when_no_request_was_sent():
+	frame = build_frame(full_snapshot(), Decision(action={}, source="idle"))
 
 	assert frame["request_sent"] is False
 	assert frame["answers"] == {}
 	assert frame["latency_ms"] is None
 	assert frame["model"] is None
+	assert frame["strategy"] is None
 	assert frame["state"]["you"]["health"] == 100
-	assert frame["questions"]["action"]["type"] == "choice"
+	assert frame["questions"]["plan"]["type"] == "choice"
 
 
 def test_frame_reuses_the_decisions_request_verbatim():

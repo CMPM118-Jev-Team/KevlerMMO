@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from llm_harness.policy import Decision
+from llm_harness.decisions import Decision
 
 
 def decision_log_row(
@@ -17,16 +17,19 @@ def decision_log_row(
 	"""One JSONL row for the decision log.
 
 	When ``log_jev`` is True, attach the exact state/questions sent to Jev and
-	the full answers (including per-question confidence). Rules/idle/error ticks
-	never called the model, so those fields stay empty and ``request_sent`` is
+	the full answers (including per-question confidence). Follow/idle/error ticks
+	that never called the model leave those fields empty and ``request_sent`` is
 	False — we do not rebuild a payload Jev never saw.
 	"""
 	response = decision.response
+	bundle = decision.bundle
 	row = {
 		"tick": tick,
 		"agent": int(agent_id),
 		"source": decision.source,
 		"option": decision.option_id,
+		"plan": decision.plan_id,
+		"trigger": decision.trigger,
 		"action": decision.action,
 		"confidence": decision.confidence,
 		"model": response.model if response else None,
@@ -36,6 +39,9 @@ def decision_log_row(
 		"reward": round(float(reward), 4),
 		"terminated": bool(terminated),
 		"error": decision.error,
+		"strategy": bundle.name if bundle else None,
+		"decision_strategy": decision.decision_strategy,
+		"token_estimate": bundle.token_estimate if bundle else None,
 	}
 	if log_jev:
 		request_sent = response is not None

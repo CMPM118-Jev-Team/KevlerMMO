@@ -130,7 +130,7 @@
     font-size: 11px;
   }
   .pill.model { color: var(--accent); }
-  .pill.rules { color: var(--warn); }
+  .pill.plan { color: var(--warn); }
   .pill.error { color: var(--bad); }
   .decision { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .decision code { color: var(--accent); }
@@ -459,7 +459,7 @@ function renderPrompt(f) {
 }
 
 function renderResponse(f) {
-  const cls = f.source === 'model' ? 'model' : (f.source === 'error' ? 'error' : 'rules');
+  const cls = f.source === 'model' || f.source === 'error' ? f.source : 'plan';
   const ms = f.latency_ms == null ? 'no request' : f.latency_ms + ' ms';
   $('decision').innerHTML =
     '<span class="pill ' + cls + '">' + f.source + '</span>' +
@@ -467,6 +467,8 @@ function renderResponse(f) {
     '<span class="sub">confidence ' + pct(f.confidence) + '</span>' +
     '<span class="sub">' + esc(ms) + '</span>' +
     '<span class="sub">' + esc(f.model || 'no model') + '</span>' +
+    (f.plan ? '<span class="sub">plan ' + esc(f.plan) + '</span>' : '') +
+    (f.trigger ? '<span class="sub">asked: ' + esc(f.trigger) + '</span>' : '') +
     (f.error ? '<span class="pill error">' + esc(f.error) + '</span>' : '');
 
   const action = Object.entries(f.action || {}).map(([head, args]) =>
@@ -484,8 +486,9 @@ function renderResponse(f) {
     (f.confidence == null ? 0 : Math.min(100, f.confidence * 100)) + '%"></i></div>';
 
   $('response-note').innerHTML = f.request_sent ? '' :
-    '<div class="note">No model call this tick — ' + esc(f.source) +
-    ' decided locally. The prompt tab is shown for context but was not sent.</div>';
+    '<div class="note">No model call this tick — ' +
+    (f.source === 'plan' ? 'following plan ' + esc(f.plan) : esc(f.source) + ' decided locally') +
+    '. The prompt tab is shown for context but was not sent.</div>';
   $('answers-pretty').innerHTML = Object.entries(f.answers || {}).map(([name, answer]) =>
     answerCard(name, answer, f.questions)
   ).join('') || '<div class="more">no model answers on this tick</div>';

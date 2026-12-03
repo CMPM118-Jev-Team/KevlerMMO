@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Play Neural MMO with a System One decision model such as Jev.
 
-One request per agent per tick: the state is the compiled observation, the
-questions are the legal menu, and the answers are composed back into an
-``env.step`` action. Agents are queried concurrently, so a tick costs one round
-trip of wall time rather than one per agent.
+By default each agent follows a plan Jev chose; Jev is asked again only when the
+plan ends, the agent takes damage or the plan has run 10 ticks. With
+``--decision-strategy direct`` Jev picks a legal action every tick instead, for
+distillation. ``--prompt-strategy`` controls how each request is worded. Agents
+are queried concurrently, so a tick costs at most one round trip of wall time.
 
     python scripts/play_systemone.py --agents 8 --ticks 100
     python scripts/play_systemone.py --dry-run --show-state   # no API, no key
@@ -34,11 +35,12 @@ from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.decision_log import decision_log_row
+from llm_harness.decisions import preview_request
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
 from llm_harness.perception import to_state
 from llm_harness.policy import Decision, SystemOnePolicy
-from llm_harness.questions import build_questions
+from llm_harness.prompts import build
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
 from memory_layer import AgentMemory, MemoryConfig
 from memory_layer.backend import ChatBackend, HttpEmbedder
@@ -85,6 +87,8 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--map-id", type=int, default=7)
 	parser.add_argument("--task-text", default=DEFAULT_TASK_TEXT)
 	parser.add_argument("--model", default=DEFAULT_MODEL)
+	parser.add_argument("--prompt-strategy", default="full-json")
+	parser.add_argument("--decision-strategy", default="plan")
 	parser.add_argument("--retries", type=int, default=3)
 	parser.add_argument("--concurrency", type=int, default=8)
 	parser.add_argument(
@@ -102,7 +106,6 @@ def parse_args() -> argparse.Namespace:
 		help="include state, questions, and answers (with confidences) in the JSONL log",
 	)
 	parser.add_argument("--dry-run", action="store_true", help="no API call, no key needed")
-	parser.add_argument("--no-rules", action="store_true", help="disable the survival rules")
 	parser.add_argument(
 		"--show-state", action="store_true", help="print the first state and questions"
 	)
@@ -238,26 +241,38 @@ def make_memory_helpers(args, client, debug_log=None):
 	if args.memory_insights and args.memory_chat_adapter != "fake":
 		memory_chat = ChatBackend(adapter=args.memory_chat_adapter)
 	memories: dict[int, AgentMemory] = {}
+	policies: dict[int, SystemOnePolicy] = {}
+
+	def _memory(agent_id: int) -> AgentMemory:
+		return memories.setdefault(
+			int(agent_id),
+			AgentMemory(
+				config=memory_cfg,
+				embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
+				chat=memory_chat,
+				score_importance=args.memory_insight_importance,
+				system_one_client=None if args.dry_run else client,
+				name=f"agent-{agent_id}",
+				debug_log=debug_log,
+			),
+		)
 
 	def make_policy(agent_id: int) -> SystemOnePolicy:
-		def enrich(state: dict) -> dict:
-			mem = memories.setdefault(
-				int(agent_id),
-				AgentMemory(
-					config=memory_cfg,
-					embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
-					chat=memory_chat,
-					score_importance=args.memory_insight_importance,
-					system_one_client=None if args.dry_run else client,
-					name=f"agent-{agent_id}",
-					debug_log=debug_log,
-				),
-			)
+		aid = int(agent_id)
+		if aid in policies:
+			return policies[aid]
+
+		def observe(snapshot) -> None:
+			mem = _memory(snapshot.agent_id)
+			state = to_state(snapshot)
 			mem.ingest_state(state)
 			if args.memory_insights:
 				mem.maybe_synthesize()
+
+		def enrich(state: dict) -> dict:
 			if args.memory_recall <= 0:
 				return state
+			mem = _memory(aid)
 			you = state.get("you") or {}
 			task = state.get("task") or {}
 			query = (
@@ -271,9 +286,26 @@ def make_memory_helpers(args, client, debug_log=None):
 				query_text=query,
 			)
 
-		return SystemOnePolicy(client, use_rules=not args.no_rules, enrich_state=enrich)
+		policies[aid] = SystemOnePolicy(
+			client,
+			prompt_strategy=args.prompt_strategy,
+			decision_strategy=args.decision_strategy,
+			observe=observe,
+			enrich_state=enrich,
+		)
+		return policies[aid]
 
 	return memories, make_policy
+
+
+def collect_decisions(alive, snaps, *, pool, policy, make_policy):
+	"""Run one tick of decisions for every living agent."""
+	if make_policy is not None:
+		return [
+			safe_act(make_policy(agent_id), snap)
+			for agent_id, snap in zip(alive, snaps, strict=True)
+		]
+	return list(pool.map(lambda snap: safe_act(policy, snap), snaps))
 
 
 def main() -> int:
@@ -295,7 +327,11 @@ def main() -> int:
 		memory_debug = MemoryDebugLog(REPO_ROOT)
 		print(f"memory debug: {memory_debug.path}", flush=True)
 	memories, make_policy = make_memory_helpers(args, client, debug_log=memory_debug)
-	policy = SystemOnePolicy(client, use_rules=not args.no_rules)
+	policy = SystemOnePolicy(
+		client,
+		prompt_strategy=args.prompt_strategy,
+		decision_strategy=args.decision_strategy,
+	)
 
 	out_path = Path(args.out) if args.out else default_out()
 	out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -328,17 +364,23 @@ def main() -> int:
 
 			snaps = [snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive]
 			if args.show_state and not shown:
-				print(json.dumps(to_state(snaps[0]), indent=2))
-				print(json.dumps(build_questions(snaps[0]), indent=2))
-				shown = True
+				request = preview_request(snaps[0], args.decision_strategy)
+				if request is not None:
+					preview = build(
+						snaps[0],
+						request.menu,
+						strategy=args.prompt_strategy,
+						kind=request.kind,
+						trigger=request.trigger,
+						current_plan_desc=request.current_plan_desc,
+					)
+					print(json.dumps(preview.state, indent=2))
+					print(json.dumps(preview.questions, indent=2))
+					shown = True
 
-			if make_policy is not None:
-				decisions = [
-					safe_act(make_policy(agent_id), snap)
-					for agent_id, snap in zip(alive, snaps, strict=True)
-				]
-			else:
-				decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
+			decisions = collect_decisions(
+				alive, snaps, pool=pool, policy=policy, make_policy=make_policy
+			)
 			actions = {
 				agent_id: decision.action
 				for agent_id, decision in zip(alive, decisions, strict=True)

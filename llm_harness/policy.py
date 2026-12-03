@@ -1,163 +1,104 @@
-"""One policy: deterministic life support first, then the decision model.
+"""One policy: pick a decision strategy, then let it decide each tick.
 
-Jev is an evaluator, not an agent. It has no memory of the previous tick and no
-world model, so the cheapest way to keep an agent alive is code: eat before
-starving, drink a potion before dying, step away from an adjacent attacker.
-Those rules are deterministic, free and instant, and they are the "use code
-when you can" half of the TypeSafe architecture.
-
-The model is asked only when the rules have nothing to say, which is most of
-the interesting ticks: where to go, what to attack, what to trade.
+The policy is a thin coordinator. A decision strategy says what to ask and how
+to turn an answer into an action; a prompt strategy says how the state and
+questions are presented. The default ``plan`` strategy asks for a multi-tick
+plan only when needed, while ``direct`` asks for a legal action every tick.
 """
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
 
-from llm_harness.actions import fallback, option_id_for
-from llm_harness.perception import (
-	DIRECTION_STEPS,
-	DIRECTIONS,
-	POTION,
-	RATION,
-	Snapshot,
-	to_state,
-	usable_items,
+from llm_harness.decisions import (
+	DAMAGE_COOLDOWN,
+	INTERVAL,
+	Decision,
+	DecisionStrategy,
 )
-from llm_harness.questions import ACTION_QUESTION, build_questions, compose_action
-from llm_harness.systemone import Response, SystemOneClient
+from llm_harness.decisions import (
+	get as get_decision_strategy,
+)
+from llm_harness.perception import Snapshot
+from llm_harness.prompts import PromptStrategy
+from llm_harness.prompts import get as get_prompt_strategy
+from llm_harness.prompts.strategies import build as build_prompt
+from llm_harness.systemone import SystemOneClient
 
-DEFAULT_FOOD_THRESHOLD = 25
-DEFAULT_WATER_THRESHOLD = 25
-DEFAULT_POTION_THRESHOLD = 40
-DEFAULT_FLEE_THRESHOLD = 35
-
-
-@dataclass
-class Decision:
-	"""One tick's action, with enough context to log and explain it."""
-
-	action: dict[str, dict[str, int]]
-	source: str
-	option_id: str | None = None
-	confidence: float | None = None
-	response: Response | None = None
-	state: dict = field(default_factory=dict)
-	questions: dict = field(default_factory=dict)
-	error: str | None = None
-
-
-def survival_action(
-	snapshot: Snapshot,
-	*,
-	food_threshold: int = DEFAULT_FOOD_THRESHOLD,
-	water_threshold: int = DEFAULT_WATER_THRESHOLD,
-	potion_threshold: int = DEFAULT_POTION_THRESHOLD,
-	flee_threshold: int = DEFAULT_FLEE_THRESHOLD,
-) -> dict[str, dict[str, int]] | None:
-	"""Eat, drink or flee when a threshold is crossed, else ``None``.
-
-	A ration restores both food and water; a potion restores health. Both only
-	appear in ``Use`` when the level and listing rules allow it, so the rules
-	never propose an action the environment would drop.
-	"""
-	by_name = {item.name: item for item in usable_items(snapshot)}
-
-	if snapshot.food < food_threshold or snapshot.water < water_threshold:
-		ration = by_name.get(RATION)
-		if ration is not None:
-			return {"Use": {"InventoryItem": ration.slot}}
-
-	if snapshot.health < potion_threshold:
-		potion = by_name.get(POTION)
-		if potion is not None:
-			return {"Use": {"InventoryItem": potion.slot}}
-
-	if snapshot.health < flee_threshold:
-		direction = _flee_direction(snapshot)
-		if direction is not None:
-			return {"Move": {"Direction": DIRECTIONS.index(direction)}}
-
-	return None
-
-
-def _flee_direction(snapshot: Snapshot) -> str | None:
-	"""The legal step that puts the most distance between us and the nearest threat."""
-	threats = [
-		entity for entity in snapshot.entities if entity.kind != "you" and entity.distance <= 1
-	]
-	if not threats:
-		return None
-	threat = min(threats, key=lambda entity: (entity.distance, entity.entity_id))
-
-	moves = [
-		option.option_id.split(":")[1]
-		for option in snapshot.options
-		if option.head == "Move" and option.option_id != "move:stay"
-	]
-	best = None
-	best_distance = threat.distance
-	for direction in moves:
-		drow, dcol = DIRECTION_STEPS[direction]
-		distance = max(abs(threat.dr - drow), abs(threat.dc - dcol))
-		if distance > best_distance:
-			best = direction
-			best_distance = distance
-	return best
+__all__ = ["DAMAGE_COOLDOWN", "INTERVAL", "Decision", "SystemOnePolicy"]
 
 
 class SystemOnePolicy:
-	"""Rules, then one System One request, then composition."""
+	"""Coordinate decision state, prompt building and one model client."""
 
 	def __init__(
 		self,
 		client: SystemOneClient | None = None,
 		*,
-		use_rules: bool = True,
 		entity_limit: int = 20,
-		enrich_state=None,
-		**thresholds: int,
+		interval: int = INTERVAL,
+		prompt_strategy: str | PromptStrategy = "full-json",
+		decision_strategy: str | DecisionStrategy = "plan",
+		observe: Callable[[Snapshot], None] | None = None,
+		enrich_state: Callable[[dict], dict] | None = None,
 	) -> None:
 		self.client = client
-		self.use_rules = use_rules
 		self.entity_limit = entity_limit
+		self.interval = interval
+		self.prompt_strategy = prompt_strategy
+		self.decision_strategy = decision_strategy
+		self.observe = observe
 		self.enrich_state = enrich_state
-		self.thresholds = thresholds
+		self.decision = get_decision_strategy(decision_strategy)
+		prompt = get_prompt_strategy(prompt_strategy)
+		kind = self.decision.question_kind
+		if kind not in prompt.question_builders:
+			raise ValueError(
+				f"prompt strategy {prompt.name!r} has no question builder for {kind!r}; "
+				f"supported: {sorted(prompt.question_builders)}"
+			)
+		self.states: dict[int, object] = {}
 
 	def act(self, snapshot: Snapshot) -> Decision:
 		"""Decide one tick for one agent."""
-		if self.use_rules:
-			action = survival_action(snapshot, **self.thresholds)
-			if action is not None:
-				return Decision(
-					action=action,
-					source="rules",
-					option_id=option_id_for(action, snapshot.options),
-				)
+		if self.observe is not None:
+			self.observe(snapshot)
+		state = self.states.setdefault(snapshot.agent_id, self.decision.new_state())
+		request = self.decision.request(
+			snapshot, state, interval=self.interval, damage_cooldown=DAMAGE_COOLDOWN
+		)
+		if request is None:
+			decision = self.decision.follow(snapshot, state)
+		elif not request.menu:
+			# Nothing to choose: stay, and look again next tick at no cost.
+			decision = self.decision.follow(snapshot, state, source="idle")
+			decision.trigger = request.trigger
+		else:
+			decision = self._ask(snapshot, state, request)
+		decision.decision_strategy = self.decision.name
+		return decision
 
-		state = to_state(snapshot, entity_limit=self.entity_limit)
-		if self.enrich_state is not None:
-			state = self.enrich_state(state)
-		questions = build_questions(snapshot)
-		if not questions:
-			return Decision(
-				action=fallback(snapshot.options),
-				source="idle",
-				option_id=option_id_for(fallback(snapshot.options), snapshot.options),
-				state=state,
-			)
-
+	def _ask(self, snapshot: Snapshot, state: object, request) -> Decision:
+		"""Build the prompt, ask the model once, and resolve its answer."""
+		bundle = build_prompt(
+			snapshot,
+			request.menu,
+			strategy=self.prompt_strategy,
+			kind=request.kind,
+			entity_limit=self.entity_limit,
+			trigger=request.trigger,
+			current_plan_desc=request.current_plan_desc,
+		)
 		if self.client is None:
 			raise RuntimeError(
-				"SystemOnePolicy needs a client unless every tick is handled by rules"
+				"SystemOnePolicy needs a client when the decision strategy requests a model call"
 			)
-
-		response = self.client.system_one(state, questions)
-		action = compose_action(response.answers, snapshot)
-		return Decision(
-			action=action,
-			source="model",
-			option_id=option_id_for(action, snapshot.options),
-			confidence=response.confidence(ACTION_QUESTION),
-			response=response,
-			state=state,
-			questions=questions,
-		)
+		prompt_state = bundle.state
+		if self.enrich_state is not None:
+			prompt_state = self.enrich_state(prompt_state)
+		response = self.client.system_one(prompt_state, bundle.questions)
+		decision = self.decision.resolve(snapshot, state, request, response, bundle.questions)
+		decision.trigger = request.trigger
+		decision.response = response
+		decision.state = prompt_state
+		decision.questions = bundle.questions
+		decision.bundle = bundle
+		return decision

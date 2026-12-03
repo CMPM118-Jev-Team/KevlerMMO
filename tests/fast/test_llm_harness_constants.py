@@ -70,6 +70,9 @@ def test_hunger_matches_the_harness_config(config):
 	assert config.RESOURCE_DEPLETION_RATE == C.FOOD_LOSS
 	assert config.RESOURCE_STARVATION_RATE == C.STARVE_DAMAGE
 	assert config.RESOURCE_DEHYDRATION_RATE == C.STARVE_DAMAGE
+	assert config.RESOURCE_BASE == C.RESOURCE_MAX
+	assert config.RESOURCE_HEALTH_REGEN_THRESHOLD * config.RESOURCE_BASE == C.REGEN_ABOVE
+	assert config.RESOURCE_HEALTH_RESTORE_FRACTION * config.PLAYER_BASE_HEALTH == C.REGEN_PER_TICK
 
 
 def test_consumable_restore_matches_the_harness_config(config):

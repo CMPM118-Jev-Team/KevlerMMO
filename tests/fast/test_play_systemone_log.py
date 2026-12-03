@@ -10,6 +10,8 @@ BASE_KEYS = frozenset(
 		"agent",
 		"source",
 		"option",
+		"plan",
+		"trigger",
 		"action",
 		"confidence",
 		"model",
@@ -19,6 +21,9 @@ BASE_KEYS = frozenset(
 		"reward",
 		"terminated",
 		"error",
+		"strategy",
+		"decision_strategy",
+		"token_estimate",
 	}
 )
 JEV_KEYS = frozenset({"request_sent", "state", "questions", "answers"})

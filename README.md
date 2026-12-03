@@ -84,13 +84,19 @@ prompt loop:
 - `llm_harness/perception.py` — compiles an observation into the JSON `state`,
   including the legal menu, and renders a prose view for humans.
 - `llm_harness/actions.py` — turns the action masks into a short legal menu.
-- `llm_harness/questions.py` — builds one question battery per tick, with the
-  legal options as choice criteria, and composes the answers back into an
-  action. Every answer is legal by construction, so there is nothing to parse.
+- `llm_harness/plans.py` — the plan menu. Jev's one question is which plan to
+  follow; every plan comes from the legal menu, so there is nothing to parse.
 - `llm_harness/systemone.py` — stdlib HTTP client for `POST /v1/systemone`,
   with retries and usage accounting. No new dependency.
-- `llm_harness/policy.py` — deterministic survival rules first (eat, drink a
-  potion, step away), then the model.
+- `llm_harness/policy.py` — a thin coordinator: it holds per-agent decision
+  state, builds a prompt and makes one model call when the decision strategy asks.
+- `llm_harness/decisions/` — swappable decision strategies. `plan` (default) has
+  Jev pick a plan that `runner.py` carries out over several ticks; `direct` has
+  Jev choose a legal action every tick, like an RL model, for distillation.
+- `llm_harness/prompts/` — composable prompt strategies. The `full-json`
+  strategy sends today's exact request; it holds one question builder per
+  decision kind, so new views, question wordings and enrichers (memories,
+  personality) plug in without changing the policy.
 - `llm_harness/adapter.py`, `llm_harness/env.py` — the nmmo boundary.
 
 The API key is read from `TYPESAFE_API_KEY` (environment or repo-root `.env`;
@@ -102,10 +108,19 @@ Play an episode:
 python scripts/play_systemone.py --agents 8 --ticks 100
 ```
 
-Each agent gets one request per tick; agents are queried concurrently. Every
-agent-tick is written to `runs/systemone-<timestamp>.jsonl` with the action,
-the answer confidence, the reward and the token counts. The run ends with
-calls, tokens, an estimated cost and p50/p95 latency.
+Agents are queried concurrently. Every agent-tick is written to
+`runs/systemone-<timestamp>.jsonl` with the action, the plan, why Jev was asked,
+the answer confidence, the reward, the token counts and, on model-asked ticks,
+the exact `state`, `questions`, prompt `strategy` and `decision_strategy` that
+were sent. The run ends with calls, tokens, an estimated cost and p50/p95
+latency.
+
+`--decision-strategy plan` and `--prompt-strategy full-json` are the defaults
+and reproduce the existing behavior. `--decision-strategy direct` asks every
+tick and logs every prompt, which is the dataset a distillation run needs.
+The two knobs are independent: the decision strategy declares a question kind
+(`plan` or `action`) and the prompt strategy supplies the wording for it, so a
+compressed-wording prompt can be tried with either decision strategy.
 
 No API and no key are needed to exercise the plumbing:
 

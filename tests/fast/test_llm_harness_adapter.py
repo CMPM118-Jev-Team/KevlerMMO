@@ -57,6 +57,7 @@ def test_hostile_npc_gets_type_level_and_both_damages(world):
 	assert row.npc_type == hostile.npc_type.val == 3
 	assert row.level == max(getattr(hostile.skills, s).level.val for s in STYLES) > 1
 	assert row.dmg_out == preview_damage(env.config, me, hostile, "melee")  # bare hands
+	assert snapshot(env, 1, world[1]).held_style == "melee"
 	style = hostile.skills.style.__name__.lower()
 	assert row.dmg_in == preview_damage(env.config, hostile, me, style) > 0
 
@@ -67,6 +68,7 @@ def test_passive_npc_never_hits_back_and_a_wand_attacks_with_magic(world):
 	assert row.npc_type == 1
 	assert row.dmg_in == 0
 	assert row.dmg_out == preview_damage(env.config, env.realm.players[2], passive, "mage")
+	assert snapshot(env, 2, world[1]).held_style == "mage"
 
 
 def test_players_keep_the_defaults(world):
