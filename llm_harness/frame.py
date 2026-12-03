@@ -69,7 +69,15 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 	questions = (
 		bundle.questions
 		if bundle
-		else (decision.questions or {PLAN_QUESTION: plan_question(plans(snapshot))})
+		else (
+			decision.questions
+			if decision.questions
+			else (
+				{}
+				if decision.decision_strategy == "direct"
+				else {PLAN_QUESTION: plan_question(plans(snapshot))}
+			)
+		)
 	)
 	return {
 		"tick": snapshot.tick,
