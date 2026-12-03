@@ -74,7 +74,7 @@ class SystemOnePolicy:
 			snapshot,
 			request.menu,
 			strategy=self.prompt_strategy,
-			kind=self.decision.question_kind,
+			kind=request.kind,
 			entity_limit=self.entity_limit,
 			trigger=request.trigger,
 			current_plan_desc=request.current_plan_desc,
