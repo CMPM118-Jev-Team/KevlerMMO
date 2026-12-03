@@ -79,8 +79,9 @@ class SystemOnePolicy:
 			trigger=request.trigger,
 			current_plan_desc=request.current_plan_desc,
 		)
-		if self.client is None:
-			raise RuntimeError("SystemOnePolicy needs a client when there are plans to choose")
+			raise RuntimeError(
+				"SystemOnePolicy needs a client when the decision strategy requests a model call"
+			)
 		response = self.client.system_one(bundle.state, bundle.questions)
 		decision = self.decision.resolve(snapshot, state, request, response, bundle.questions)
 		decision.trigger = request.trigger
