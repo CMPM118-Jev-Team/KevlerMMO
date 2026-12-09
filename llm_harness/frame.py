@@ -20,7 +20,7 @@ from llm_harness.perception import (
 	render_map,
 	to_state,
 )
-from llm_harness.plans import PLAN_QUESTION, plan_question, plans
+from llm_harness.plans import plan_questions, plans
 from llm_harness.policy import Decision
 
 FRAME_KEYS = frozenset(
@@ -72,11 +72,7 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 		else (
 			decision.questions
 			if decision.questions
-			else (
-				{}
-				if decision.decision_strategy == "direct"
-				else {PLAN_QUESTION: plan_question(plans(snapshot))}
-			)
+			else ({} if decision.decision_strategy == "direct" else plan_questions(plans(snapshot)))
 		)
 	)
 	return {

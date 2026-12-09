@@ -4,7 +4,7 @@ import pytest
 from llm_harness_fixtures import make_snapshot
 
 from llm_harness.perception import to_state
-from llm_harness.plans import PLAN_QUESTION, plan_question, plans
+from llm_harness.plans import plan_questions, plans
 from llm_harness.prompts import PromptStrategy, build, build_variants, get
 from llm_harness.prompts.questions import PlanQuestionBuilder
 from llm_harness.prompts.renderers import JsonStateRenderer
@@ -20,7 +20,7 @@ def test_full_json_reproduces_the_current_prompt():
 
 	assert bundle.name == "full-json"
 	assert bundle.state == expected_state
-	assert bundle.questions == {PLAN_QUESTION: plan_question(menu)}
+	assert bundle.questions == plan_questions(menu)
 	assert bundle.token_estimate is not None
 
 
