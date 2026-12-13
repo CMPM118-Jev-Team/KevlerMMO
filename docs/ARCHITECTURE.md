@@ -58,6 +58,8 @@ Contents:
 | `curriculum_generation`  | Task encoder, sampler, manual curricula                                                                | nothing first-party                                                      |
 | `neurips23_evaluation`   | Held-out task definitions                                                                              | `curriculum_generation`                                                  |
 | `analysis`               | Offline result processing                                                                              | `evaluate`, `train`, `train_helper`                                      |
+| `memory_layer`           | Opt-in observation/insight memory: store, events, synthesize, AgentMemory/MemoryEnricher | nothing first-party                                                      |
+| `chat_clients`           | Shared Anthropic/OpenAI/Ollama HTTP adapters injected into memory (and future System 2) | nothing first-party                                                      |
 | `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt and decision strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
 | `train`                  | Training entry point                                                                                   | `reinforcement_learning`, `train_helper`, `config_utils`, `torch_compat` |
 | `train_helper`           | Replay and training helpers                                                                            | `reinforcement_learning`                                                 |

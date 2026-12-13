@@ -24,6 +24,7 @@ import random
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 
@@ -31,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
 	sys.path.insert(0, str(REPO_ROOT))
 
+from chat_clients import HttpEmbedder, make_chat_client
 from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
@@ -39,7 +41,17 @@ from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_repl
 from llm_harness.frame import build_frame
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
+from llm_harness.prompts import get as get_prompt_strategy
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
+from memory_layer import (
+	AgentMemory,
+	FakeEmbedder,
+	MemoryConfig,
+	MemoryDebugLog,
+	MemoryEnricher,
+	UsageTotals,
+	estimate_usd,
+)
 
 
 class FakeClient:
@@ -113,6 +125,35 @@ def parse_args() -> argparse.Namespace:
 		action="store_true",
 		help="with --debug, exit at the end of the episode instead of keeping the view up",
 	)
+	parser.add_argument(
+		"--memory-recall",
+		type=int,
+		default=0,
+		help="insights to tag onto state; 0 disables memory (default)",
+	)
+	parser.add_argument(
+		"--memory-insights",
+		action="store_true",
+		help="synthesize insights via chat when observation bundles fill",
+	)
+	parser.add_argument("--memory-bundle-size", type=int, default=20)
+	parser.add_argument(
+		"--memory-chat-adapter",
+		choices=["openai", "anthropic"],
+		default="anthropic",
+		help="chat backend for insight synthesis (requires --memory-insights)",
+	)
+	parser.add_argument(
+		"--memory-embed",
+		choices=["fake", "ollama"],
+		default="fake",
+		help="embedding backend for insight retrieval",
+	)
+	parser.add_argument(
+		"--memory-debug",
+		action="store_true",
+		help="write observations/insight prompts/tags under runs/memory-<stamp>/",
+	)
 	return parser.parse_args()
 
 
@@ -136,128 +177,164 @@ def percentile(values: list[float], fraction: float) -> float:
 	return ordered[min(len(ordered) - 1, int(fraction * (len(ordered) - 1)))]
 
 
-def main() -> int:
-	args = parse_args()
-	env = make_env(args.agents, args.ticks, seed=args.seed)
-	obs, _info = env.reset(seed=args.seed, map_id=args.map_id, make_task_fn=lambda: make_tasks(env))
-
-	if args.dry_run:
-		client = FakeClient(args.seed)
-	else:
-		try:
-			client = SystemOneClient(model=args.model, max_retries=args.retries)
-		except SystemOneError as exc:
-			print(f"error: {exc}", file=sys.stderr)
-			return 2
-
-	policy = SystemOnePolicy(
-		client,
-		prompt_strategy=args.prompt_strategy,
-		decision_strategy=args.decision_strategy,
+def print_memory_chat_cost(memories: dict) -> None:
+	"""Print insight-chat token totals and estimated USD, if any jobs ran."""
+	memory_usage = UsageTotals()
+	for mem in memories.values():
+		memory_usage = memory_usage.add(mem.chat_usage)
+	if not memory_usage.jobs:
+		return
+	# Haiku 5.5 ≤100k ballpark defaults for the summary line only.
+	memory_cost = estimate_usd(memory_usage, input_per_m=0.10, output_per_m=0.50)
+	print(
+		f"memory chat: {memory_usage.jobs} jobs, "
+		f"input {memory_usage.input_tokens:,}, "
+		f"cache_write {memory_usage.cache_creation_input_tokens:,}, "
+		f"cache_read {memory_usage.cache_read_input_tokens:,}, "
+		f"output {memory_usage.output_tokens:,}, "
+		f"estimated cost ${memory_cost:.4f}"
 	)
 
-	out_path = Path(args.out) if args.out else default_out()
-	out_path.parent.mkdir(parents=True, exist_ok=True)
-	out = out_path.open("w")
 
-	# The recorder holds every frame in memory until the episode ends.
-	replay = record_replay(env) if args.replay else None
+def make_memory_helpers(args, debug_log=None):
+	"""Return (memories, make_policy) when memory flags are on, else ({}, None)."""
+	if args.memory_recall <= 0 and not args.memory_insights:
+		return {}, None
+	memory_cfg = MemoryConfig(
+		bundle_size=args.memory_bundle_size, top_k=max(1, args.memory_recall or 5)
+	)
+	memory_chat = make_chat_client(args.memory_chat_adapter) if args.memory_insights else None
+	prompts_dir = REPO_ROOT / "prompts"
+	memories: dict[int, AgentMemory] = {}
+	policies: dict[int, SystemOnePolicy] = {}
 
-	view = DebugView(port=args.port) if args.debug else None
-	if view is not None:
-		print(f"debug view: {view.start()}", flush=True)
+	def _memory(agent_id: int) -> AgentMemory:
+		return memories.setdefault(
+			int(agent_id),
+			AgentMemory(
+				config=memory_cfg,
+				embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
+				chat=memory_chat,
+				name=f"agent-{agent_id}",
+				debug_log=debug_log,
+				prompts_dir=prompts_dir,
+			),
+		)
 
-	sources: dict[str, int] = {}
-	input_tokens = 0
-	output_tokens = 0
-	latencies: list[float] = []
-	total_reward = 0.0
-	deaths = 0
-	truncations = 0
-	ticks = 0
-	shown = False
+	def make_policy(agent_id: int, client) -> SystemOnePolicy:
+		aid = int(agent_id)
+		if aid in policies:
+			return policies[aid]
 
-	with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as pool, out:
-		for _ in range(args.ticks):
-			if view is not None:
-				view.wait_for_go()
-			alive = list(env.agents)
-			if not alive:
-				break
+		def observe(snap) -> None:
+			mem = _memory(snap.agent_id)
+			mem.ingest_snapshot(snap)
+			if args.memory_insights:
+				mem.maybe_synthesize()
 
-			snaps = [snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive]
-			if args.show_state and not shown:
-				request = preview_request(snaps[0], args.decision_strategy)
-				if request is not None:
-					preview = build(
-						snaps[0],
-						request.menu,
-						strategy=args.prompt_strategy,
-						kind=request.kind,
-						trigger=request.trigger,
-						current_plan_desc=request.current_plan_desc,
-					)
-					print(json.dumps(preview.state, indent=2))
-					print(json.dumps(preview.questions, indent=2))
-					shown = True
+		base = get_prompt_strategy(args.prompt_strategy)
+		enrichers = base.enrichers
+		if args.memory_recall > 0:
+			enrichers = (
+				*enrichers,
+				MemoryEnricher(_memory(aid), recall=args.memory_recall),
+			)
+		prompt_strategy = (
+			replace(base, enrichers=enrichers) if enrichers is not base.enrichers else base
+		)
+		policies[aid] = SystemOnePolicy(
+			client,
+			prompt_strategy=prompt_strategy,
+			decision_strategy=args.decision_strategy,
+			observe=observe,
+		)
+		return policies[aid]
 
-			decisions = list(pool.map(lambda snap: safe_act(policy, snap), snaps))
-			actions = {
-				agent_id: decision.action
-				for agent_id, decision in zip(alive, decisions, strict=True)
-			}
+	return memories, make_policy
 
-			obs, rewards, terminated, truncated, _info = env.step(actions)
-			ticks += 1
 
-			for agent_id, decision in zip(alive, decisions, strict=True):
-				response = decision.response
-				sources[decision.source] = sources.get(decision.source, 0) + 1
-				if response is not None:
-					input_tokens += response.input_tokens
-					output_tokens += response.output_tokens
-					latencies.append(response.latency_ms)
-				total_reward += rewards.get(agent_id, 0.0)
-				deaths += int(bool(terminated.get(agent_id)))
-				truncations += int(bool(truncated.get(agent_id)))
-				out.write(
-					json.dumps(
-						{
-							"tick": ticks,
-							"agent": int(agent_id),
-							"source": decision.source,
-							"option": decision.option_id,
-							"plan": decision.plan_id,
-							"trigger": decision.trigger,
-							"action": decision.action,
-							"confidence": decision.confidence,
-							"model": response.model if response else None,
-							"input_tokens": response.input_tokens if response else 0,
-							"output_tokens": response.output_tokens if response else 0,
-							"latency_ms": round(response.latency_ms, 1) if response else None,
-							"reward": round(float(rewards.get(agent_id, 0.0)), 4),
-							"terminated": bool(terminated.get(agent_id)),
-							"error": decision.error,
-							"strategy": decision.bundle.name if decision.bundle else None,
-							"decision_strategy": decision.decision_strategy,
-							"state": decision.bundle.state if decision.bundle else None,
-							"questions": decision.bundle.questions if decision.bundle else None,
-							"token_estimate": (
-								decision.bundle.token_estimate if decision.bundle else None
-							),
-						}
-					)
-					+ "\n"
-				)
+def _act_with_maker(item):
+	make_policy, client, agent_id, snap = item
+	return safe_act(make_policy(agent_id, client), snap)
 
-			if view is not None:
-				view.publish(
-					[
-						build_frame(snap, decision)
-						for snap, decision in zip(snaps, decisions, strict=True)
-					]
-				)
 
+def collect_decisions(alive, snaps, *, pool, policy, make_policy, client):
+	"""Run one tick of decisions for every living agent (always concurrent)."""
+	if make_policy is not None:
+		items = [
+			(make_policy, client, agent_id, snap)
+			for agent_id, snap in zip(alive, snaps, strict=True)
+		]
+		return list(pool.map(_act_with_maker, items))
+	return list(pool.map(lambda snap: safe_act(policy, snap), snaps))
+
+
+def decision_log_row(
+	*, tick: int, agent_id: int, decision: Decision, reward: float, terminated: bool
+) -> dict:
+	"""One JSONL row matching the origin/2.1 default schema."""
+	response = decision.response
+	bundle = decision.bundle
+	return {
+		"tick": tick,
+		"agent": int(agent_id),
+		"source": decision.source,
+		"option": decision.option_id,
+		"plan": decision.plan_id,
+		"trigger": decision.trigger,
+		"action": decision.action,
+		"confidence": decision.confidence,
+		"model": response.model if response else None,
+		"input_tokens": response.input_tokens if response else 0,
+		"output_tokens": response.output_tokens if response else 0,
+		"latency_ms": round(response.latency_ms, 1) if response else None,
+		"reward": round(float(reward), 4),
+		"terminated": bool(terminated),
+		"error": decision.error,
+		"strategy": bundle.name if bundle else None,
+		"decision_strategy": decision.decision_strategy,
+		"state": bundle.state if bundle else None,
+		"questions": bundle.questions if bundle else None,
+		"token_estimate": bundle.token_estimate if bundle else None,
+	}
+
+
+def maybe_show_preview(args, snap, shown: bool) -> bool:
+	if shown or not args.show_state:
+		return shown
+	request = preview_request(snap, args.decision_strategy)
+	if request is None:
+		return shown
+	preview = build(
+		snap,
+		request.menu,
+		strategy=args.prompt_strategy,
+		kind=request.kind,
+		trigger=request.trigger,
+		current_plan_desc=request.current_plan_desc,
+	)
+	print(json.dumps(preview.state, indent=2))
+	print(json.dumps(preview.questions, indent=2))
+	return True
+
+
+def print_episode_summary(
+	*,
+	args,
+	env,
+	ticks,
+	deaths,
+	truncations,
+	total_reward,
+	sources,
+	input_tokens,
+	output_tokens,
+	latencies,
+	memories,
+	out_path,
+	replay,
+	view,
+) -> None:
 	calls = sources.get("model", 0)
 	cost = input_tokens / 1_000_000 * args.input_price_per_million
 	print(f"{ticks} ticks, {len(env.agents)} agents alive at the end")
@@ -267,6 +344,7 @@ def main() -> int:
 		f"calls {calls}, input tokens {input_tokens:,}, output tokens {output_tokens:,}, "
 		f"estimated input cost ${cost:.4f}"
 	)
+	print_memory_chat_cost(memories)
 	if latencies:
 		print(
 			f"latency p50 {median(latencies):.0f} ms, p95 {percentile(latencies, 0.95):.0f} ms, "
@@ -290,6 +368,138 @@ def main() -> int:
 					time.sleep(1)
 			except KeyboardInterrupt:
 				view.close()
+
+
+def main() -> int:
+	args = parse_args()
+	env = make_env(args.agents, args.ticks, seed=args.seed)
+	obs, _info = env.reset(seed=args.seed, map_id=args.map_id, make_task_fn=lambda: make_tasks(env))
+
+	if args.dry_run:
+		client = FakeClient(args.seed)
+	else:
+		try:
+			client = SystemOneClient(model=args.model, max_retries=args.retries)
+		except SystemOneError as exc:
+			print(f"error: {exc}", file=sys.stderr)
+			return 2
+
+	memory_debug = None
+	if args.memory_debug:
+		memory_debug = MemoryDebugLog(REPO_ROOT)
+		print(f"memory debug: {memory_debug.path}", flush=True)
+	memories, make_policy = make_memory_helpers(args, debug_log=memory_debug)
+	policy = SystemOnePolicy(
+		client,
+		prompt_strategy=args.prompt_strategy,
+		decision_strategy=args.decision_strategy,
+	)
+
+	out_path = Path(args.out) if args.out else default_out()
+	out_path.parent.mkdir(parents=True, exist_ok=True)
+	out = out_path.open("w")
+
+	replay = record_replay(env) if args.replay else None
+
+	view = DebugView(port=args.port) if args.debug else None
+	if view is not None:
+		print(f"debug view: {view.start()}", flush=True)
+
+	sources: dict[str, int] = {}
+	input_tokens = 0
+	output_tokens = 0
+	latencies: list[float] = []
+	total_reward = 0.0
+	deaths = 0
+	truncations = 0
+	ticks = 0
+	shown = False
+
+	try:
+		with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as pool, out:
+			for _ in range(args.ticks):
+				if view is not None:
+					view.wait_for_go()
+				alive = list(env.agents)
+				if not alive:
+					break
+
+				snaps = [
+					snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive
+				]
+				shown = maybe_show_preview(args, snaps[0], shown)
+
+				decisions = collect_decisions(
+					alive,
+					snaps,
+					pool=pool,
+					policy=policy,
+					make_policy=make_policy,
+					client=client,
+				)
+				actions = {
+					agent_id: decision.action
+					for agent_id, decision in zip(alive, decisions, strict=True)
+				}
+
+				obs, rewards, terminated, truncated, _info = env.step(actions)
+				ticks += 1
+
+				for agent_id, decision in zip(alive, decisions, strict=True):
+					mem = memories.get(int(agent_id))
+					if mem is not None:
+						mem.record_decision(decision.option_id, rewards.get(agent_id, 0.0))
+					response = decision.response
+					sources[decision.source] = sources.get(decision.source, 0) + 1
+					if response is not None:
+						input_tokens += response.input_tokens
+						output_tokens += response.output_tokens
+						latencies.append(response.latency_ms)
+					total_reward += rewards.get(agent_id, 0.0)
+					deaths += int(bool(terminated.get(agent_id)))
+					truncations += int(bool(truncated.get(agent_id)))
+					out.write(
+						json.dumps(
+							decision_log_row(
+								tick=ticks,
+								agent_id=int(agent_id),
+								decision=decision,
+								reward=rewards.get(agent_id, 0.0),
+								terminated=bool(terminated.get(agent_id)),
+							)
+						)
+						+ "\n"
+					)
+
+				if view is not None:
+					view.publish(
+						[
+							build_frame(snap, decision)
+							for snap, decision in zip(snaps, decisions, strict=True)
+						]
+					)
+	finally:
+		for mem in memories.values():
+			mem.flush(timeout=30.0)
+		if memory_debug is not None:
+			memory_debug.close()
+
+	print_episode_summary(
+		args=args,
+		env=env,
+		ticks=ticks,
+		deaths=deaths,
+		truncations=truncations,
+		total_reward=total_reward,
+		sources=sources,
+		input_tokens=input_tokens,
+		output_tokens=output_tokens,
+		latencies=latencies,
+		memories=memories,
+		out_path=out_path,
+		replay=replay,
+		view=view,
+	)
 	return 0
 
 
