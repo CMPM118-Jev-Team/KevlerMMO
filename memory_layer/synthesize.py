@@ -80,6 +80,9 @@ def insight_user_prompt(
 def parse_insights(text: str) -> list[dict]:
 	"""Parse insight lines; strip legacy observation-number citations.
 
+	Only lines that start with ``insight:``, ``- ``, or ``N.`` / ``N)`` are
+	accepted so bare preamble ("Sure!") cannot become an insight.
+
 	Returns:
 		Up to 3 dicts with ``text`` and ``source_nums`` (usually empty after strip).
 	"""
@@ -93,6 +96,8 @@ def parse_insights(text: str) -> list[dict]:
 			line = line[8:].strip()
 		elif lower.startswith("- ") or (len(line) > 2 and line[0].isdigit() and line[1] in ".)"):
 			line = line[2:].strip()
+		else:
+			continue
 		source_nums: list[int] = []
 		while True:
 			match = _CITE_RE.search(line)

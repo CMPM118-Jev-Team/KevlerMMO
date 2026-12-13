@@ -372,6 +372,20 @@ def print_episode_summary(
 
 def main() -> int:
 	args = parse_args()
+	if args.memory_insights and args.dry_run:
+		print(
+			"error: --memory-insights needs a real chat backend; "
+			"--dry-run only fakes Jev. Drop one of those flags.",
+			file=sys.stderr,
+		)
+		return 2
+	if args.memory_insights and args.memory_recall <= 0:
+		print(
+			"warning: --memory-insights without --memory-recall>0 will synthesize "
+			"but not inject memory into prompts",
+			file=sys.stderr,
+		)
+
 	env = make_env(args.agents, args.ticks, seed=args.seed)
 	obs, _info = env.reset(seed=args.seed, map_id=args.map_id, make_task_fn=lambda: make_tasks(env))
 
@@ -479,9 +493,15 @@ def main() -> int:
 						]
 					)
 	finally:
+		still_running = False
 		for mem in memories.values():
-			mem.flush(timeout=30.0)
+			if not mem.flush(timeout=120.0):
+				still_running = True
 		if memory_debug is not None:
+			if still_running:
+				# Give stragglers a short extra window before closing the shared log.
+				for mem in memories.values():
+					mem.flush(timeout=5.0)
 			memory_debug.close()
 
 	print_episode_summary(

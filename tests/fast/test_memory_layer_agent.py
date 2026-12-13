@@ -10,7 +10,7 @@ from llm_harness_fixtures import make_snapshot
 from llm_harness.plans import plans
 from llm_harness.prompts import build
 from llm_harness.prompts import get as get_prompt_strategy
-from memory_layer import AgentMemory, FakeEmbedder, MemoryConfig, MemoryEnricher
+from memory_layer import AgentMemory, FakeEmbedder, MemoryConfig, MemoryDebugLog, MemoryEnricher
 from memory_layer.protocols import ChatResult
 
 
@@ -175,3 +175,29 @@ def test_record_guidance_shows_in_planner_and_synth_user():
 	mem.maybe_synthesize()
 	mem.flush(timeout=5.0)
 	assert mem.store.insights
+
+
+def test_agent_config_applies_to_store():
+	cfg = MemoryConfig(bundle_size=7, observation_cap=11, top_k=3)
+	mem = AgentMemory(config=cfg, embedder=FakeEmbedder())
+	assert mem.store.config is cfg
+	assert mem.store.config.bundle_size == 7
+	assert mem.store.config.observation_cap == 11
+
+
+def test_decisions_list_stays_bounded():
+	mem = AgentMemory(
+		config=MemoryConfig(decision_context=5),
+		embedder=FakeEmbedder(),
+	)
+	for i in range(200):
+		mem.record_decision(f"opt-{i}", reward=0.0)
+	assert len(mem.decisions) <= max(5 * 4, 40)
+
+
+def test_debug_log_write_after_close_does_not_raise(tmp_path):
+	log = MemoryDebugLog(tmp_path, stamp="test")
+	log.write("observation", agent="a", tick=1, lines=["hi"])
+	log.close()
+	log.write("observation", agent="a", tick=2, lines=["bye"])
+	log.close()  # idempotent

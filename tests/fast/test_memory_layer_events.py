@@ -64,7 +64,12 @@ def test_damage_and_vital_threshold():
 	lines = observations_from_snapshot(prev, curr)
 	joined = "\n".join(lines)
 	assert "took 10 damage" in joined
-	assert "food dropped to 50 or below" in joined or "food 60->20" in joined
+	assert "food 60->20" in joined
+	# At most one food threshold line (lowest crossed among 50/25; 10 not crossed at 20).
+	food_threshold_lines = [ln for ln in lines if "food dropped" in ln]
+	assert len(food_threshold_lines) == 1
+	assert "25 or below" in food_threshold_lines[0]
+	assert "food dropped to 50" not in joined
 
 
 def test_none_coords_do_not_crash():

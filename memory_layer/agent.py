@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Sequence
@@ -37,6 +38,7 @@ class MemoryDebugLog:
 		self.events_path = self.dir / "events.jsonl"
 		self._fp = self.events_path.open("a", encoding="utf-8")
 		self._lock = threading.Lock()
+		self._closed = False
 		meta = {"stamp": stamp, "events": str(self.events_path.name)}
 		(self.dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
@@ -46,12 +48,17 @@ class MemoryDebugLog:
 
 	def close(self) -> None:
 		with self._lock:
+			if self._closed:
+				return
+			self._closed = True
 			self._fp.flush()
 			self._fp.close()
 
 	def write(self, kind: str, **payload: Any) -> None:
 		row = {"kind": kind, **payload}
 		with self._lock:
+			if self._closed:
+				return
 			self._fp.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
 			self._fp.flush()
 
@@ -110,6 +117,11 @@ class AgentMemory:
 	_in_flight: set[int] = field(default_factory=set, repr=False)
 	_synth_thread: threading.Thread | None = field(default=None, repr=False, init=False)
 
+	def __post_init__(self) -> None:
+		# Ensure store knobs match AgentMemory.config (default_factory ignores config=).
+		if self.store.config is not self.config:
+			self.store = MemoryStore(self.config)
+
 	def ingest_snapshot(self, snapshot: Any) -> list[str]:
 		"""Diff against the previous snapshot and append observations."""
 		tick = float(
@@ -158,11 +170,17 @@ class AgentMemory:
 			self._synth_thread = thread
 			thread.start()
 
-	def flush(self, timeout: float = 60.0) -> None:
-		"""Wait for any in-flight synthesis to finish (tests / episode end)."""
+	def flush(self, timeout: float = 60.0) -> bool:
+		"""Wait for any in-flight synthesis to finish (tests / episode end).
+
+		Returns:
+			True if no synth thread is alive afterward.
+		"""
 		thread = self._synth_thread
 		if thread is not None:
 			thread.join(timeout=timeout)
+			return not thread.is_alive()
+		return True
 
 	def _run_synthesis(
 		self,
@@ -191,24 +209,30 @@ class AgentMemory:
 			raw = result.text
 			usage = dict(result.usage or {})
 			parsed_texts = [row["text"] for row in parse_insights(result.text)]
+			vectors: list[tuple[float, ...]] = []
+			if parsed_texts:
+				try:
+					vectors = self.embedder.embed(parsed_texts)
+				except Exception:
+					dims = self._fallback_embed_dims()
+					vectors = FakeEmbedder(dims=dims).embed(parsed_texts)
 			with self._lock:
 				add_usage(self.chat_usage, usage)
-				if parsed_texts:
-					try:
-						vectors = self.embedder.embed(parsed_texts)
-					except Exception:
-						vectors = FakeEmbedder().embed(parsed_texts)
-					for text_line, emb in zip(parsed_texts, vectors, strict=True):
-						self.store.add_insight(
-							text_line,
-							tick=tick,
-							embedding=emb,
-							source_ids=source_ids,
-						)
+				for text_line, emb in zip(parsed_texts, vectors, strict=True):
+					self.store.add_insight(
+						text_line,
+						tick=tick,
+						embedding=emb,
+						source_ids=source_ids,
+					)
 				# Always mark reflected — empty/malformed parse must not retry forever.
 				self.store.mark_reflected(source_ids)
 				self._in_flight.difference_update(source_ids)
-		except Exception:
+		except Exception as exc:
+			print(  # noqa: T201
+				f"memory synth failed for {self.name}: {type(exc).__name__}: {exc}",
+				file=sys.stderr,
+			)
 			with self._lock:
 				# Fail open: mark reflected so we don't burn API on the same bundle.
 				self.store.mark_reflected(source_ids)
@@ -224,6 +248,13 @@ class AgentMemory:
 				source_ids=source_ids,
 				usage=usage,
 			)
+
+	def _fallback_embed_dims(self) -> int:
+		"""Prefer existing insight dims so FakeEmbedder fallback still ranks."""
+		with self._lock:
+			if self.store.insights and self.store.insights[0].embedding:
+				return max(8, len(self.store.insights[0].embedding))
+		return 32
 
 	def record_guidance(self, text: str, tick: float) -> None:
 		"""Record System 2 / planner guidance for later insight synthesis."""
@@ -291,6 +322,9 @@ class AgentMemory:
 			else:
 				tick = "?"
 			self.decisions.append(f"tick {tick}: {option_id} -> {reward:+.2f}")
+			keep = max(self.config.decision_context * 4, 40)
+			if len(self.decisions) > keep:
+				self.decisions = self.decisions[-keep:]
 		if self.debug_log is not None:
 			self.debug_log.log_decision(
 				agent=self.name, tick=tick, option_id=option_id, reward=reward

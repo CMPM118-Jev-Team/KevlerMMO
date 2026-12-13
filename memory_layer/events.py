@@ -58,10 +58,16 @@ def _vital_lines(prefix: str, prev_you: dict, you: dict) -> list[str]:
 			lines.append(prefix + f"took {-delta} damage (hp {b_i}->{a_i})")
 		elif abs(delta) >= 5:
 			lines.append(prefix + f"{key} {b_i}->{a_i}")
-		for threshold in _VITAL_THRESHOLDS:
-			if b_i > threshold >= a_i:
+		# At most one threshold line: lowest crossed on drop, highest on recover.
+		if delta < 0:
+			crossed = [t for t in _VITAL_THRESHOLDS if b_i > t >= a_i]
+			if crossed:
+				threshold = min(crossed)
 				lines.append(prefix + f"{key} dropped to {threshold} or below")
-			elif b_i < threshold <= a_i:
+		elif delta > 0:
+			crossed = [t for t in _VITAL_THRESHOLDS if b_i < t <= a_i]
+			if crossed:
+				threshold = max(crossed)
 				lines.append(prefix + f"{key} recovered above {threshold}")
 	if prev_you.get("gold") != you.get("gold"):
 		lines.append(prefix + f"gold {prev_you.get('gold')} -> {you.get('gold')}")

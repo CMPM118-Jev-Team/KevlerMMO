@@ -39,3 +39,10 @@ def test_load_prompt_from_dir(tmp_path: Path):
 	(tmp_path / "memory_insight_question.txt").write_text("CUSTOM Q", encoding="utf-8")
 	system = insight_system_prompt(prompts_dir=tmp_path, include_world_context=False)
 	assert system == "CUSTOM Q"
+
+
+def test_parse_insights_rejects_preamble_only_text():
+	parsed = parse_insights("Sure! Here are some thoughts:\n\nNot an insight line.")
+	assert parsed == []
+	parsed = parse_insights("Sure!\ninsight: real takeaway\n- also fine")
+	assert [row["text"] for row in parsed] == ["real takeaway", "also fine"]

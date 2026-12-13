@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -13,6 +14,8 @@ ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 DEFAULT_OLLAMA_CHAT = "http://localhost:11434/v1/chat/completions"
 DEFAULT_OLLAMA_EMBED = "http://localhost:11434/v1/embeddings"
+
+_RETRY_BACKOFFS = (0.5, 1.0)
 
 
 @dataclass
@@ -24,14 +27,27 @@ class ChatResult:
 
 
 def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+	"""POST JSON with two retries on transient network / 429 / 5xx errors."""
 	body = json.dumps(payload).encode()
-	request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-	try:
-		with urllib.request.urlopen(request, timeout=timeout) as response:
-			return json.loads(response.read().decode())
-	except urllib.error.HTTPError as exc:
-		detail = exc.read().decode("utf-8", "replace")[:500]
-		raise RuntimeError(f"HTTP {exc.code} from {url}: {detail}") from exc
+	last_error: Exception | None = None
+	attempts = 1 + len(_RETRY_BACKOFFS)
+	for attempt in range(attempts):
+		request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+		try:
+			with urllib.request.urlopen(request, timeout=timeout) as response:
+				return json.loads(response.read().decode())
+		except urllib.error.HTTPError as exc:
+			detail = exc.read().decode("utf-8", "replace")[:500]
+			last_error = RuntimeError(f"HTTP {exc.code} from {url}: {detail}")
+			if exc.code not in {429, 500, 502, 503, 504} or attempt >= attempts - 1:
+				raise last_error from exc
+		except urllib.error.URLError as exc:
+			last_error = RuntimeError(f"network error from {url}: {exc}")
+			if attempt >= attempts - 1:
+				raise last_error from exc
+		time.sleep(_RETRY_BACKOFFS[attempt])
+	assert last_error is not None
+	raise last_error
 
 
 @dataclass
