@@ -48,10 +48,13 @@ def snapshot(
 	entities = _entities(env, view, me)
 	gold = int(me.gold)
 	market = _market(view, gold)
+	inventory = _inventory(view)
 	options = options_from_masks(
 		agent_obs["ActionTargets"],
 		targets=[entity.index for entity in entities],
 		market_rows=[listing.index for listing in market],
+		item_kinds={i.slot: (i.type_id, i.level, i.quantity, i.equipped) for i in inventory},
+		listing_kinds={row.index: (row.type_id, row.level, row.price) for row in market},
 	)
 
 	return Snapshot(
@@ -68,7 +71,7 @@ def snapshot(
 		reward=float(reward),
 		tiles=_tiles(view),
 		entities=entities,
-		inventory=_inventory(view),
+		inventory=inventory,
 		market=market,
 		options=options,
 		history=tuple(history),
