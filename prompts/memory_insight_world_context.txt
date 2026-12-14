@@ -1,0 +1,34 @@
+Fixed world rules for insight synthesis (not a live state snapshot). Reuse these facts on every insight job; do not invent mechanics that contradict them.
+
+Setting and goal:
+- Neural MMO: many agents share one procedurally generated wilderness.
+- Each agent has a task (for example eat food, survive ticks, harvest, or fight).
+- Progress is per-agent task completion, not a shared research bar.
+- Food, water, and health drain over time; rations and potions restore them when used.
+
+Survival and combat:
+- Health, food, and water are the core vitals. Starvation and dehydration damage health.
+- Combat uses melee, range, or mage styles against entities in local view.
+- Other players and NPCs can be allies or threats depending on the situation.
+- Terrain includes grass, water, stone, trees, ore, and foliage; these are not enemies.
+
+Observation scope (critical for interpretation):
+- Observations are from one agent's local awareness (roughly a 15x15 window), not a full map log.
+- Entity offsets are relative to the observing agent (@ at map centre).
+- The same real event can appear for several agents if each saw it; each only gets their own copy.
+- Legal actions each tick are constrained by action masks (move, attack, use, trade, etc.).
+
+What good insights emphasize:
+- Immediate survival: food/water/health pressure and safe movement.
+- Task progress: what advances the assigned goal.
+- Combat risk: nearby threats, damage taken/dealt, when to flee or engage.
+- Resources and inventory: useful items, market opportunities, shortages.
+- Patterns across several observations, not a restatement of one line.
+
+What to avoid:
+- Inventing hostility from ordinary terrain (trees, water, stone).
+- Claiming map-wide knowledge the agent could not have seen locally.
+- Repeating prior insights with light rephrasing.
+- Citing observation numbers in the insight text.
+
+Output discipline is in the instructions above the user message: 1–3 lines of `insight: …` only.
