@@ -41,7 +41,7 @@ def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> dict:
 			last_error = RuntimeError(f"HTTP {exc.code} from {url}: {detail}")
 			if exc.code not in {429, 500, 502, 503, 504} or attempt >= attempts - 1:
 				raise last_error from exc
-		except urllib.error.URLError as exc:
+		except (urllib.error.URLError, TimeoutError, OSError) as exc:
 			last_error = RuntimeError(f"network error from {url}: {exc}")
 			if attempt >= attempts - 1:
 				raise last_error from exc

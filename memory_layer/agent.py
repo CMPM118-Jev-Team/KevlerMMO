@@ -102,7 +102,7 @@ class MemoryDebugLog:
 class AgentMemory:
 	"""Per-agent memory runtime used by play scripts and System 2 seams."""
 
-	store: MemoryStore = field(default_factory=MemoryStore)
+	store: MemoryStore | None = None
 	decisions: list[str] = field(default_factory=list)
 	guidance: list[tuple[float, str]] = field(default_factory=list)
 	previous_snapshot: Any | None = None
@@ -118,8 +118,8 @@ class AgentMemory:
 	_synth_thread: threading.Thread | None = field(default=None, repr=False, init=False)
 
 	def __post_init__(self) -> None:
-		# Ensure store knobs match AgentMemory.config (default_factory ignores config=).
-		if self.store.config is not self.config:
+		# Only build the default store; a caller-supplied one is never replaced.
+		if self.store is None:
 			self.store = MemoryStore(self.config)
 
 	def ingest_snapshot(self, snapshot: Any) -> list[str]:
@@ -156,7 +156,7 @@ class AgentMemory:
 			if any(i in self._in_flight for i in source_ids):
 				return
 			self._in_flight.update(source_ids)
-			obs_texts = [rec.text for rec in bundle]
+			obs_texts = [f"[t{int(rec.t)}] {rec.text}" for rec in bundle]
 			tick = float(bundle[-1].t)
 			prior = [ins.text for ins in self.store.insights[-self.config.insight_context :]]
 			decisions = list(self.decisions[-self.config.decision_context :])
@@ -267,19 +267,20 @@ class AgentMemory:
 				self.guidance = self.guidance[-20:]
 
 	def planner_context(self, *, insight_limit: int = 5, observation_limit: int = 10) -> dict:
-		"""Shared read API: top insights + recent unreflected observations."""
+		"""Shared read API: top insights + recent unreflected observations.
+
+		Pure read: insight ranking does not refresh ``last_access``.
+		"""
 		with self._lock:
-			tick = 0.0
-			if self.previous_snapshot is not None:
-				if isinstance(self.previous_snapshot, dict):
-					tick = float(self.previous_snapshot.get("tick", 0))
-				else:
-					tick = float(getattr(self.previous_snapshot, "tick", 0))
-			insights = self.store.retrieve_insights(
-				tick=tick, query_embedding=None, limit=insight_limit
+			insights = self.store.rank_insights_recent(limit=insight_limit)
+			unreflected = (
+				sorted(
+					(rec for rec in self.store.observations if not rec.reflected),
+					key=lambda rec: rec.t,
+				)[-observation_limit:]
+				if observation_limit > 0
+				else []
 			)
-			recent = self.store.recent_observations(observation_limit)
-			unreflected = [rec for rec in recent if not rec.reflected]
 			return {
 				"insights": [ins.text for ins in insights],
 				"recent_observations": [rec.text for rec in unreflected],
@@ -411,7 +412,7 @@ def _budget_lines(lines: Sequence[str], *, max_lines: int, max_chars: int) -> li
 		if used + extra > max_chars:
 			remain = max_chars - used - (1 if out else 0)
 			if remain >= 16:
-				out.append(text[:remain].rstrip() + "…")
+				out.append(text[: remain - 1].rstrip() + "…")
 			break
 		out.append(text)
 		used += extra

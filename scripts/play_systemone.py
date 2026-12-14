@@ -22,6 +22,7 @@ import hashlib
 import json
 import random
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -207,48 +208,53 @@ def make_memory_helpers(args, debug_log=None):
 	prompts_dir = REPO_ROOT / "prompts"
 	memories: dict[int, AgentMemory] = {}
 	policies: dict[int, SystemOnePolicy] = {}
+	# make_policy runs in pool workers; guard the shared caches (RLock because
+	# make_policy calls _memory while holding it).
+	lock = threading.RLock()
 
 	def _memory(agent_id: int) -> AgentMemory:
-		return memories.setdefault(
-			int(agent_id),
-			AgentMemory(
-				config=memory_cfg,
-				embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
-				chat=memory_chat,
-				name=f"agent-{agent_id}",
-				debug_log=debug_log,
-				prompts_dir=prompts_dir,
-			),
-		)
+		with lock:
+			return memories.setdefault(
+				int(agent_id),
+				AgentMemory(
+					config=memory_cfg,
+					embedder=(HttpEmbedder() if args.memory_embed == "ollama" else FakeEmbedder()),
+					chat=memory_chat,
+					name=f"agent-{agent_id}",
+					debug_log=debug_log,
+					prompts_dir=prompts_dir,
+				),
+			)
 
 	def make_policy(agent_id: int, client) -> SystemOnePolicy:
 		aid = int(agent_id)
-		if aid in policies:
-			return policies[aid]
+		with lock:
+			if aid in policies:
+				return policies[aid]
 
-		def observe(snap) -> None:
-			mem = _memory(snap.agent_id)
-			mem.ingest_snapshot(snap)
-			if args.memory_insights:
-				mem.maybe_synthesize()
+			def observe(snap) -> None:
+				mem = _memory(snap.agent_id)
+				mem.ingest_snapshot(snap)
+				if args.memory_insights:
+					mem.maybe_synthesize()
 
-		base = get_prompt_strategy(args.prompt_strategy)
-		enrichers = base.enrichers
-		if args.memory_recall > 0:
-			enrichers = (
-				*enrichers,
-				MemoryEnricher(_memory(aid), recall=args.memory_recall),
+			base = get_prompt_strategy(args.prompt_strategy)
+			enrichers = base.enrichers
+			if args.memory_recall > 0:
+				enrichers = (
+					*enrichers,
+					MemoryEnricher(_memory(aid), recall=args.memory_recall),
+				)
+			prompt_strategy = (
+				replace(base, enrichers=enrichers) if enrichers is not base.enrichers else base
 			)
-		prompt_strategy = (
-			replace(base, enrichers=enrichers) if enrichers is not base.enrichers else base
-		)
-		policies[aid] = SystemOnePolicy(
-			client,
-			prompt_strategy=prompt_strategy,
-			decision_strategy=args.decision_strategy,
-			observe=observe,
-		)
-		return policies[aid]
+			policies[aid] = SystemOnePolicy(
+				client,
+				prompt_strategy=prompt_strategy,
+				decision_strategy=args.decision_strategy,
+				observe=observe,
+			)
+			return policies[aid]
 
 	return memories, make_policy
 

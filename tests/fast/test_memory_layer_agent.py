@@ -10,7 +10,14 @@ from llm_harness_fixtures import make_snapshot
 from llm_harness.plans import plans
 from llm_harness.prompts import build
 from llm_harness.prompts import get as get_prompt_strategy
-from memory_layer import AgentMemory, FakeEmbedder, MemoryConfig, MemoryDebugLog, MemoryEnricher
+from memory_layer import (
+	AgentMemory,
+	FakeEmbedder,
+	MemoryConfig,
+	MemoryDebugLog,
+	MemoryEnricher,
+	MemoryStore,
+)
 from memory_layer.protocols import ChatResult
 
 
@@ -136,7 +143,7 @@ def test_memory_enricher_omits_empty_and_budgets():
 	assert "memory" in context2.merged
 	lines = context2.merged["memory"]["lines"]
 	assert len(lines) <= 2
-	assert sum(len(x) for x in lines) <= 40 + 5  # budgeted
+	assert len("\n".join(lines)) <= 40  # budgeted, including join newlines
 
 
 def test_memory_enricher_reads_snapshot_over_facts():
@@ -201,3 +208,44 @@ def test_debug_log_write_after_close_does_not_raise(tmp_path):
 	log.close()
 	log.write("observation", agent="a", tick=2, lines=["bye"])
 	log.close()  # idempotent
+
+
+def test_prepopulated_store_survives_equal_but_distinct_config():
+	cfg = MemoryConfig(bundle_size=3)
+	store = MemoryStore(MemoryConfig(bundle_size=3))  # equal, not identical
+	store.add_observation("keep me", tick=1.0)
+	mem = AgentMemory(store=store, config=cfg, embedder=FakeEmbedder())
+	assert mem.store is store
+	assert [rec.text for rec in mem.store.observations] == ["keep me"]
+
+
+def test_planner_context_does_not_touch_insight_access_times():
+	mem = AgentMemory(embedder=FakeEmbedder())
+	for text, tick in (("older insight", 1), ("newer insight", 2)):
+		mem.store.add_insight(text, tick=tick, embedding=mem.embedder.embed([text])[0])
+	before = [(ins.text, ins.last_access) for ins in mem.store.insights]
+	ctx = mem.planner_context(insight_limit=1)
+	after = [(ins.text, ins.last_access) for ins in mem.store.insights]
+	assert before == after
+	assert ctx["insights"] == ["newer insight"]
+
+
+def test_planner_context_filters_reflected_before_slicing():
+	mem = AgentMemory(embedder=FakeEmbedder())
+	for i in range(1, 6):
+		mem.store.add_observation(f"old {i}", tick=float(i))
+	mem.store.mark_reflected([mem.store.observations[-1].id, mem.store.observations[-2].id])
+	mem.store.add_observation("fresh unreflected", tick=6.0)
+	ctx = mem.planner_context(observation_limit=2)
+	assert ctx["recent_observations"] == ["old 3", "fresh unreflected"]
+
+
+def test_budget_lines_truncation_stays_within_char_cap():
+	mem = AgentMemory(embedder=FakeEmbedder())
+	enricher = MemoryEnricher(mem, recall=1, max_lines=1, max_chars=40)
+	mem.store.add_insight("z" * 100, tick=1, embedding=mem.embedder.embed(["z" * 100])[0])
+	context = FakeContext({"tick": 1, "you": {}, "task": {}})
+	enricher.enrich(context, snapshot=None)
+	lines = context.merged["memory"]["lines"]
+	assert len("\n".join(lines)) <= 40
+	assert lines[0].endswith("…")

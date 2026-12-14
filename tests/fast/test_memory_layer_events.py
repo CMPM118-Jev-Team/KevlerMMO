@@ -2,7 +2,9 @@
 
 from types import SimpleNamespace
 
+from memory_layer import AgentMemory, FakeEmbedder, MemoryConfig, MemoryStore
 from memory_layer.events import observations_from_snapshot
+from memory_layer.protocols import ChatResult
 
 
 def _entity(entity_id, *, kind="npc", dr=1, dc=2, health=50, dmg_in=0):
@@ -34,10 +36,10 @@ def _snap(*, tick, health=80, food=50, water=50, entities=(), inventory=(), hist
 	)
 
 
-def test_first_tick_emits_start_line():
+def test_first_tick_emits_unprefixed_start_line():
 	lines = observations_from_snapshot(None, _snap(tick=1))
 	assert len(lines) == 1
-	assert lines[0].startswith("[t1] ")
+	assert not lines[0].startswith("[t")
 	assert "starts" in lines[0]
 
 
@@ -77,3 +79,39 @@ def test_none_coords_do_not_crash():
 	curr = _snap(tick=2, entities=[_entity(3, dr=None, dc=None)])
 	lines = observations_from_snapshot(prev, curr)
 	assert any("appeared" in line for line in lines)
+
+
+class _RecordingChat:
+	def __init__(self) -> None:
+		self.user = ""
+
+	def complete(self, *, system: str, user: str) -> ChatResult:
+		del system
+		self.user = user
+		return ChatResult(text="insight: keep moving\n", usage={})
+
+
+def test_identical_events_merge_and_prompt_keeps_tick_prefix():
+	prev = _snap(tick=5, history=("move:west", "move:stay"))
+	curr = _snap(tick=6, history=("move:east", "move:stay"))
+	lines = observations_from_snapshot(prev, curr)
+	assert lines == ["last action: move:stay"]
+
+	store = MemoryStore()
+	for tick in (5.0, 6.0):
+		store.add_observation(lines[0], tick=tick, tags=("nmmo",))
+	assert len(store.observations) == 1
+	assert store.observations[0].count == 2
+	assert store.observations[0].text == "last action: move:stay (x2)"
+
+	chat = _RecordingChat()
+	mem = AgentMemory(
+		config=MemoryConfig(bundle_size=1),
+		store=store,
+		embedder=FakeEmbedder(),
+		chat=chat,
+		name="merger",
+	)
+	mem.maybe_synthesize()
+	assert mem.flush(timeout=5.0)
+	assert "[t6] last action: move:stay (x2)" in chat.user

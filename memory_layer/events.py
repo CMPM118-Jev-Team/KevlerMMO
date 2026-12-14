@@ -1,4 +1,4 @@
-"""Pure snapshot/state diffing into concise, timestamped observation sentences."""
+"""Pure snapshot/state diffing into concise observation sentences."""
 
 from __future__ import annotations
 
@@ -13,36 +13,34 @@ def observations_from_snapshot(previous: Any | None, current: Any) -> list[str]:
 
 	Tracks entities by stable ``entity_id`` (not relative grid coords) so movement
 	does not spam "entered view". Prefers Snapshot attributes; falls back to
-	``to_state``-shaped dicts for tests.
+	``to_state``-shaped dicts for tests. Lines are unprefixed: the tick lives on
+	``Observation.t``, so identical events can merge across ticks.
 	"""
 	curr = _view(current)
-	tick = curr["tick"]
-	prefix = f"[t{tick}] "
 
 	if previous is None:
 		you = curr["you"]
 		task = curr["task"]
 		return [
-			prefix
-			+ f"agent {you.get('agent_id')} starts "
+			f"agent {you.get('agent_id')} starts "
 			+ f"hp={you.get('health')} food={you.get('food')} water={you.get('water')} "
 			+ f"task={task.get('text')!r}"
 		]
 
 	prev = _view(previous)
 	lines: list[str] = []
-	lines.extend(_vital_lines(prefix, prev["you"], curr["you"]))
-	lines.extend(_task_lines(prefix, prev["task"], curr["task"]))
-	lines.extend(_entity_lines(prefix, prev["entities"], curr["entities"]))
-	lines.extend(_inventory_lines(prefix, prev["inventory"], curr["inventory"]))
+	lines.extend(_vital_lines(prev["you"], curr["you"]))
+	lines.extend(_task_lines(prev["task"], curr["task"]))
+	lines.extend(_entity_lines(prev["entities"], curr["entities"]))
+	lines.extend(_inventory_lines(prev["inventory"], curr["inventory"]))
 	history = curr["history"]
 	prev_history = prev["history"]
 	if history and history != prev_history:
-		lines.append(prefix + f"last action: {history[-1]}")
+		lines.append(f"last action: {history[-1]}")
 	return lines
 
 
-def _vital_lines(prefix: str, prev_you: dict, you: dict) -> list[str]:
+def _vital_lines(prev_you: dict, you: dict) -> list[str]:
 	lines: list[str] = []
 	for key in ("health", "food", "water"):
 		before, after = prev_you.get(key), you.get(key)
@@ -51,43 +49,42 @@ def _vital_lines(prefix: str, prev_you: dict, you: dict) -> list[str]:
 		try:
 			b_i, a_i = int(before), int(after)
 		except (TypeError, ValueError):
-			lines.append(prefix + f"{key} {before} -> {after}")
+			lines.append(f"{key} {before} -> {after}")
 			continue
 		delta = a_i - b_i
 		if key == "health" and delta < 0:
-			lines.append(prefix + f"took {-delta} damage (hp {b_i}->{a_i})")
+			lines.append(f"took {-delta} damage (hp {b_i}->{a_i})")
 		elif abs(delta) >= 5:
-			lines.append(prefix + f"{key} {b_i}->{a_i}")
+			lines.append(f"{key} {b_i}->{a_i}")
 		# At most one threshold line: lowest crossed on drop, highest on recover.
 		if delta < 0:
 			crossed = [t for t in _VITAL_THRESHOLDS if b_i > t >= a_i]
 			if crossed:
 				threshold = min(crossed)
-				lines.append(prefix + f"{key} dropped to {threshold} or below")
+				lines.append(f"{key} dropped to {threshold} or below")
 		elif delta > 0:
 			crossed = [t for t in _VITAL_THRESHOLDS if b_i < t <= a_i]
 			if crossed:
 				threshold = max(crossed)
-				lines.append(prefix + f"{key} recovered above {threshold}")
+				lines.append(f"{key} recovered above {threshold}")
 	if prev_you.get("gold") != you.get("gold"):
-		lines.append(prefix + f"gold {prev_you.get('gold')} -> {you.get('gold')}")
+		lines.append(f"gold {prev_you.get('gold')} -> {you.get('gold')}")
 	return lines
 
 
-def _task_lines(prefix: str, prev_task: dict, task: dict) -> list[str]:
+def _task_lines(prev_task: dict, task: dict) -> list[str]:
 	lines: list[str] = []
 	if prev_task.get("progress") != task.get("progress"):
 		lines.append(
-			prefix
-			+ f"task progress {prev_task.get('progress')} -> {task.get('progress')} "
+			f"task progress {prev_task.get('progress')} -> {task.get('progress')} "
 			+ f"({task.get('text')})"
 		)
 	if task.get("complete") and not prev_task.get("complete"):
-		lines.append(prefix + f"task completed: {task.get('text')}")
+		lines.append(f"task completed: {task.get('text')}")
 	return lines
 
 
-def _entity_lines(prefix: str, prev_entities: list, curr_entities: list) -> list[str]:
+def _entity_lines(prev_entities: list, curr_entities: list) -> list[str]:
 	lines: list[str] = []
 	prev_ents = _entity_map(prev_entities)
 	curr_ents = _entity_map(curr_entities)
@@ -98,35 +95,35 @@ def _entity_lines(prefix: str, prev_entities: list, curr_entities: list) -> list
 			where = ""
 			if dr is not None and dc is not None:
 				where = f" at ({int(dr):+d},{int(dc):+d})"
-			lines.append(prefix + f"{kind}#{eid} appeared{where} hp={row.get('health')}")
+			lines.append(f"{kind}#{eid} appeared{where} hp={row.get('health')}")
 			continue
 		old = prev_ents[eid]
 		oh, nh = old.get("health"), row.get("health")
 		if oh is not None and nh is not None and oh != nh:
 			try:
 				if int(nh) < int(oh):
-					lines.append(prefix + f"{kind}#{eid} hp {oh}->{nh}")
+					lines.append(f"{kind}#{eid} hp {oh}->{nh}")
 			except (TypeError, ValueError):
 				pass
 		dmg_in = row.get("dmg_in")
 		if dmg_in and dmg_in != old.get("dmg_in"):
-			lines.append(prefix + f"{kind}#{eid} dealt/took hit dmg_in={dmg_in}")
+			lines.append(f"{kind}#{eid} dealt/took hit dmg_in={dmg_in}")
 	for eid, row in prev_ents.items():
 		if eid not in curr_ents:
-			lines.append(prefix + f"{row.get('kind') or 'entity'}#{eid} left view or died")
+			lines.append(f"{row.get('kind') or 'entity'}#{eid} left view or died")
 	return lines
 
 
-def _inventory_lines(prefix: str, prev_inv_rows: list, curr_inv_rows: list) -> list[str]:
+def _inventory_lines(prev_inv_rows: list, curr_inv_rows: list) -> list[str]:
 	lines: list[str] = []
 	prev_inv = {(row.get("slot"), row.get("item")) for row in prev_inv_rows}
 	curr_inv = {(row.get("slot"), row.get("item")) for row in curr_inv_rows}
 	for slot, item in curr_inv - prev_inv:
 		if item:
-			lines.append(prefix + f"gained {item} in slot {slot}")
+			lines.append(f"gained {item} in slot {slot}")
 	for slot, item in prev_inv - curr_inv:
 		if item:
-			lines.append(prefix + f"used or lost {item} from slot {slot}")
+			lines.append(f"used or lost {item} from slot {slot}")
 	return lines
 
 
