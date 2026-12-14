@@ -48,7 +48,9 @@ jobs:
       github.event.pull_request.user.type != 'Bot' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Worst case is preflight + install + Stage 1 (2 models x 5 min) + CI
+    # collection (10 min) + Stage 2 (2 models x 15 min), about 51 minutes.
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: read
@@ -95,40 +97,28 @@ jobs:
               exit 0
             fi
           fi
-          cat > "$RUNNER_TEMP/review-lib.sh" <<'LIB'
-          allowance() {
-            curl -fsS --retry 2 --retry-all-errors \
-              -H "Authorization: Bearer $BAYLEAF_API_KEY" -H 'User-Agent: review-bot/1.0' \
-              "$BAYLEAF_USAGE_URL" > "$RUNNER_TEMP/usage.json" || return 1
-            jq -r '
-              def n: if type == "number" then . else null end;
-              ([.budgets[]? | select(.provider == "openrouter" and .unit == "usd") | (.remaining | n)]
-                | map(select(. != null)) | min) as $daily
-              | ((.meters.session.limit | n) as $l | (.meters.session.used | n) as $u
-                | if $l == null or $u == null then null else $l - $u end) as $session
-              | ([$daily, $session] | map(select(. != null))
-                | if length == 0 then 0 else min end)' "$RUNNER_TEMP/usage.json"
-          }
-          choose() {
-            local a
-            a=$(allowance) || { echo "Could not read allowance; using flash." >&2; echo "$FLASH_MODELS"; return; }
-            if jq -e '([.budgets[]? | select(.provider == "openrouter" and .unit == "usd") | .status]
-              | index("exhausted")) or .meters.session.status == "exhausted"' "$RUNNER_TEMP/usage.json" > /dev/null; then
-              a=0
-            fi
-            echo "Allowance \$$a; stage minimum \$$1" >&2
-            if awk -v a="$a" -v t="$1" 'BEGIN { exit !(a >= t) }'; then
-              echo "$PRO_MODELS $FLASH_MODELS"
+          # Load the helpers from the base branch so a PR cannot rewrite its
+          # own review harness. Fall back to the PR copy for the PR that
+          # introduces the file.
+          if ! git show "origin/$BASE_REF:.github/scripts/review-lib.sh" > "$RUNNER_TEMP/review-lib.sh" 2>/dev/null; then
+            if [ -f .github/scripts/review-lib.sh ]; then
+              cp .github/scripts/review-lib.sh "$RUNNER_TEMP/review-lib.sh"
             else
-              echo "$FLASH_MODELS"
+              notice "BayLeaf review skipped: .github/scripts/review-lib.sh is missing on the base branch and in this PR."
+              exit 0
             fi
-          }
-          LIB
+          fi
           . "$RUNNER_TEMP/review-lib.sh"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Install the agent harness
         if: steps.preflight.outputs.ready == 'true'
+        # The npm package's postinstall script selects the native binary for
+        # the runner platform, so --ignore-scripts would leave opencode broken.
+        # Lifecycle scripts are allowed for this one pinned package only; that
+        # risk is accepted because the version is pinned and the runner is
+        # throwaway, but it is why BAYLEAF_API_KEY must be an app token limited
+        # to inference.chat and usage.read.
         run: npm install --global --allow-scripts=@opencode/cli @opencode/cli@2.2.5
 
       - name: Stage 1 - diff-only review
@@ -139,7 +129,7 @@ jobs:
           BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           . "$RUNNER_TEMP/review-lib.sh"
 
           # Keep all diff and harness files inside RUNNER_TEMP so the repo root stays clean.
@@ -166,7 +156,7 @@ jobs:
 
           gh pr diff "$PR" --repo "$GH_REPO" > "$RUNNER_TEMP/pr.diff"
           diff_chars=$(wc -c < "$RUNNER_TEMP/pr.diff" | tr -d '[:space:]')
-          head -c "$DIFF_CAP_BYTES" "$RUNNER_TEMP/pr.diff" | iconv -c -f UTF-8 -t UTF-8 > "$RUNNER_TEMP/prompt.diff"
+          head -c "$DIFF_CAP_BYTES" -- "$RUNNER_TEMP/pr.diff" | iconv -c -f UTF-8 -t UTF-8 > "$RUNNER_TEMP/prompt.diff"
           if [ "$diff_chars" -gt "$DIFF_CAP_BYTES" ]; then
             trunc_note="[Diff truncated by the workflow: showing the first $DIFF_CAP_BYTES"
             trunc_note="$trunc_note of $diff_chars bytes. Files after the cut were not reviewed.]"
@@ -220,11 +210,16 @@ jobs:
       - name: Collect PR and CI context
         if: steps.preflight.outputs.ready == 'true'
         timeout-minutes: 10
+        # Fail-open on gh errors: an empty PR body or CI log is better than
+        # skipping Stage 2, and each gap is visible in the step log.
         run: |
-          gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md"
+          gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md" \
+            || echo "gh pr view failed; stage 2 runs without the PR description" >&2
           : > "$REVIEW_DIR/ci-output.txt"
-          for run in $(gh run list --commit "$CI_SHA" --json databaseId,workflowName \
-            --jq '.[] | select(.workflowName != "Review bot") | .databaseId'); do
+          run_ids=$(gh run list --commit "$CI_SHA" --json databaseId,workflowName \
+            --jq '.[] | select(.workflowName != "Review bot") | .databaseId') \
+            || echo "gh run list failed; skipping CI log collection" >&2
+          for run in $run_ids; do
             gh run watch "$run" --exit-status > /dev/null 2>&1 || gh run view "$run" --log-failed >> "$REVIEW_DIR/ci-output.txt" || true
           done
         env:
@@ -238,7 +233,7 @@ jobs:
           REVIEW_DIR: ${{ runner.temp }}/review
           BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           . "$RUNNER_TEMP/review-lib.sh"
           {
             cat "$REVIEW_DIR/reviewbot.md"
