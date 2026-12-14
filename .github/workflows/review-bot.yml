@@ -62,7 +62,6 @@ jobs:
       # `gh run list --commit` filters on head_sha. For pull_request events,
       # github.sha is the merge commit, which no CI run is attached to.
       CI_SHA: ${{ github.event.pull_request.head.sha }}
-      REVIEW_DIR: ${{ runner.temp }}/review
     steps:
       - uses: actions/checkout@v6
         with:
@@ -72,6 +71,7 @@ jobs:
       - name: Preflight app token, allowance helpers and instructions
         id: preflight
         env:
+          REVIEW_DIR: ${{ runner.temp }}/review
           BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
         run: |
           set -euo pipefail
@@ -135,6 +135,7 @@ jobs:
         if: steps.preflight.outputs.ready == 'true'
         shell: bash
         env:
+          REVIEW_DIR: ${{ runner.temp }}/review
           BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -227,12 +228,14 @@ jobs:
             gh run watch "$run" --exit-status > /dev/null 2>&1 || gh run view "$run" --log-failed >> "$REVIEW_DIR/ci-output.txt" || true
           done
         env:
+          REVIEW_DIR: ${{ runner.temp }}/review
           GH_TOKEN: ${{ github.token }}
 
       - name: Stage 2 - tool-using review that updates the review
         if: steps.preflight.outputs.ready == 'true'
         shell: bash
         env:
+          REVIEW_DIR: ${{ runner.temp }}/review
           BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
         run: |
           set -uo pipefail
@@ -294,6 +297,8 @@ jobs:
 
       - name: Ensure a review exists
         if: always()
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
         run: |
           mkdir -p "$REVIEW_DIR"
           if [ ! -s "$REVIEW_DIR/review.md" ]; then
