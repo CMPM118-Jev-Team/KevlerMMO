@@ -2,8 +2,9 @@
 # (.github/workflows/review-bot.yml). Sourced by the preflight step; the
 # functions run in the calling step's shell.
 #
-# Depends on the environment: BAYLEAF_API_KEY, BAYLEAF_USAGE_URL, PRO_MODELS,
-# FLASH_MODELS, RUNNER_TEMP, and curl/jq/awk on PATH.
+# Depends on the environment: BAYLEAF_API_KEY, BAYLEAF_API_KEY_*,
+# BAYLEAF_USAGE_URL, PRO_MODELS, FLASH_MODELS, RUNNER_TEMP, and curl/jq/awk
+# on PATH.
 #
 # allowance() prints a number: the minimum of the openrouter USD budget
 # remainder and the usage-API session remainder. It assumes the usage API
@@ -15,8 +16,15 @@
 # when the bot reviews with flash unexpectedly.
 
 allowance() {
+  allowance_for_key "$BAYLEAF_API_KEY"
+}
+
+# Like allowance() but takes the API key as an argument so the preflight step
+# can probe each teammate key and pick the highest remaining balance.
+allowance_for_key() {
+  local key="$1"
   curl -fsS --retry 2 --retry-all-errors \
-    -H "Authorization: Bearer $BAYLEAF_API_KEY" -H 'User-Agent: review-bot/1.0' \
+    -H "Authorization: Bearer $key" -H 'User-Agent: review-bot/1.0' \
     "$BAYLEAF_USAGE_URL" > "$RUNNER_TEMP/usage.json" || return 1
   jq -r '
     def n: if type == "number" then . else null end;
@@ -26,6 +34,43 @@ allowance() {
       | if $l == null or $u == null then null else $l - $u end) as $session
     | ([$daily, $session] | map(select(. != null))
       | if length == 0 then 0 else min end)' "$RUNNER_TEMP/usage.json"
+}
+
+# Probe every BAYLEAF_API_KEY* env var, set BEST_NAME / BEST_KEY /
+# BEST_ALLOWANCE to the highest-balance key, and write ranked fallback keys
+# (chmod 600) to $RUNNER_TEMP/fallback-keys.txt for 403 failover in Stage 1.
+# Returns 1 if no valid key was found. Logs only the env var name and numeric
+# balance; never prints a key value.
+choose_best_key() {
+  BEST_NAME="" BEST_KEY="" BEST_ALLOWANCE=-1
+  : > "$RUNNER_TEMP/fallback-keys.txt"
+  local name val bal
+  for name in BAYLEAF_API_KEY BAYLEAF_API_KEY_1 BAYLEAF_API_KEY_2 BAYLEAF_API_KEY_3 BAYLEAF_API_KEY_4 BAYLEAF_API_KEY_5; do
+    val="${!name}"
+    [ -z "$val" ] && continue
+    case "$val" in
+      sk-bayleaf-grant-*) ;;
+      *) echo "Key $name: not an app token (expected sk-bayleaf-grant-...); skipping" >&2; continue ;;
+    esac
+    if bal=$(allowance_for_key "$val"); then
+      if jq -e '([.budgets[]? | select(.provider == "openrouter" and .unit == "usd") | .status]
+        | index("exhausted")) or .meters.session.status == "exhausted"' "$RUNNER_TEMP/usage.json" > /dev/null; then
+        bal=0
+      fi
+      echo "Key $name: remaining \$$bal" >&2
+    else
+      echo "Key $name: usage query failed; treating as -1" >&2
+      bal=-1
+    fi
+    if awk -v a="$bal" -v b="$BEST_ALLOWANCE" 'BEGIN { exit !(a > b) }'; then
+      BEST_NAME="$name"
+      BEST_KEY="$val"
+      BEST_ALLOWANCE="$bal"
+    fi
+    echo "$name=$val" >> "$RUNNER_TEMP/fallback-keys.txt"
+  done
+  chmod 600 "$RUNNER_TEMP/fallback-keys.txt"
+  [ -n "$BEST_KEY" ]
 }
 
 choose() {
