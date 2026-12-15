@@ -1,12 +1,16 @@
 # REVIEW BOT: two-stage BayLeaf review on pull requests.
-# Setup: save an app token (sk-bayleaf-grant-...) with inference.chat and
-# usage.read as the BAYLEAF_API_KEY repository secret. The review rules live in
-# REVIEWBOT.md at the repository root. The bot never pushes or commits.
+# Setup: save app tokens (sk-bayleaf-grant-...) with inference.chat and
+# usage.read as repository secrets. The primary key is BAYLEAF_API_KEY; up
+# to five teammate keys are BAYLEAF_API_KEY_1 through BAYLEAF_API_KEY_5.
+# Add more by following the same pattern and extending the preflight env
+# block and the list in choose_best_key (.github/scripts/review-lib.sh).
+# The review rules live in REVIEWBOT.md at the repository root. The bot
+# never pushes or commits.
 name: Review bot
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review]
 
 permissions: {}
 
@@ -19,6 +23,11 @@ env:
   # Stage 1 gets enough diff for a 400-line PR. Larger diffs are cut and the
   # model is told, so it never claims to have reviewed files after the cut.
   DIFF_CAP_BYTES: "60000"
+  # Cap CI logs so verbose pytest tracebacks don't blow up Stage 2's budget.
+  CI_LOG_CAP_BYTES: "15000"
+  # Byte budgets for the packed repository context fed to Stage 2.
+  REPO_CONTEXT_CAP_BYTES: "100000"
+  FILE_CAP_BYTES: "16000"
   # No flash guard: if even flash cannot run, take the gamble and post the
   # partial review rather than skipping the bot entirely.
   STAGE1_PRO_MIN_USD: "0.05"
@@ -34,8 +43,14 @@ env:
           "package": "@opencode/ai/providers/openai-compatible",
           "settings": { "baseURL": "https://api.bayleaf.dev/v1" },
           "models": {
-            "pro": { "modelID": "openrouter:deepseek/deepseek-v4-pro" },
-            "flash": { "modelID": "openrouter:deepseek/deepseek-v4.1-flash" }
+            "pro": {
+              "modelID": "openrouter:deepseek/deepseek-v4-pro",
+              "compatibility": { "supportsPromptCacheKey": true }
+            },
+            "flash": {
+              "modelID": "openrouter:deepseek/deepseek-v4.1-flash",
+              "compatibility": { "supportsPromptCacheKey": true }
+            }
           }
         }
       }
@@ -48,8 +63,6 @@ jobs:
       github.event.pull_request.user.type != 'Bot' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    # Worst case is preflight + install + Stage 1 (2 models x 5 min) + CI
-    # collection (10 min) + Stage 2 (2 models x 15 min), about 51 minutes.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -70,11 +83,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Preflight app token, allowance helpers and instructions
+      - name: Preflight app token, key selection, allowance helpers and instructions
         id: preflight
         env:
           REVIEW_DIR: ${{ runner.temp }}/review
           BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
+          BAYLEAF_API_KEY_1: ${{ secrets.BAYLEAF_API_KEY_1 }}
+          BAYLEAF_API_KEY_2: ${{ secrets.BAYLEAF_API_KEY_2 }}
+          BAYLEAF_API_KEY_3: ${{ secrets.BAYLEAF_API_KEY_3 }}
+          BAYLEAF_API_KEY_4: ${{ secrets.BAYLEAF_API_KEY_4 }}
+          BAYLEAF_API_KEY_5: ${{ secrets.BAYLEAF_API_KEY_5 }}
         run: |
           set -euo pipefail
           mkdir -p "$REVIEW_DIR"
@@ -82,13 +100,9 @@ jobs:
             printf '%s\n' "$1" > "$REVIEW_DIR/review.md"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           }
-          case "$BAYLEAF_API_KEY" in
-            sk-bayleaf-grant-*) ;;
-            "") notice "BayLeaf review skipped: BAYLEAF_API_KEY secret is missing. Add an app token (sk-bayleaf-grant-...)."; exit 0 ;;
-            *) notice "BayLeaf review skipped: BAYLEAF_API_KEY is not an app token (expected sk-bayleaf-grant-...)."; exit 0 ;;
-          esac
-          # Read the rules from the base branch so a PR cannot rewrite its own
-          # instructions. Fall back to the PR copy for the PR that adds the file.
+          # Read the rules from the base branch so a PR cannot rewrite its
+          # own instructions. Fall back to the PR copy for the PR that adds
+          # the file.
           if ! git show "origin/$BASE_REF:REVIEWBOT.md" > "$REVIEW_DIR/reviewbot.md" 2>/dev/null; then
             if [ -f REVIEWBOT.md ]; then
               cp REVIEWBOT.md "$REVIEW_DIR/reviewbot.md"
@@ -109,37 +123,19 @@ jobs:
             fi
           fi
           . "$RUNNER_TEMP/review-lib.sh"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-
-      - name: Install the agent harness
-        if: steps.preflight.outputs.ready == 'true'
-        # The npm package's postinstall script selects the native binary for
-        # the runner platform, so --ignore-scripts would leave opencode broken.
-        # Lifecycle scripts are allowed for this one pinned package only; that
-        # risk is accepted because the version is pinned and the runner is
-        # throwaway, but it is why BAYLEAF_API_KEY must be an app token limited
-        # to inference.chat and usage.read.
-        run: npm install --global --allow-scripts=@opencode/cli @opencode/cli@2.2.5
-
-      - name: Stage 1 - diff-only review
-        if: steps.preflight.outputs.ready == 'true'
-        shell: bash
-        env:
-          REVIEW_DIR: ${{ runner.temp }}/review
-          BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          . "$RUNNER_TEMP/review-lib.sh"
-
-          # Keep all diff and harness files inside RUNNER_TEMP so the repo root stays clean.
-          STAGE1_DIR="$RUNNER_TEMP/stage1-work"
-          rm -rf "$STAGE1_DIR"
-          mkdir -p "$STAGE1_DIR"
-
-          # Project-level OpenCode 2.x deny-all policy and permissions in an empty workdir
-          # so Stage 1 cannot invoke any tools or inspect the repository checkout.
-          cat > "$STAGE1_DIR/opencode.jsonc" <<'CFG'
+          # Select the teammate key with the highest remaining allowance.
+          if ! choose_best_key; then
+            notice "BayLeaf review skipped: no valid BAYLEAF_API_KEY* secrets found. Add an app token (sk-bayleaf-grant-...) as a repository secret named BAYLEAF_API_KEY or BAYLEAF_API_KEY_1..5."
+            exit 0
+          fi
+          echo "::add-mask::$BEST_KEY"
+          printf 'BAYLEAF_API_KEY=%s\n' "$BEST_KEY" >> "$GITHUB_ENV"
+          printf 'BAYLEAF_KEY_LABEL=%s\n' "$BEST_NAME" >> "$GITHUB_ENV"
+          # Shared deny-all opencode workdir for both stages. Using the same
+          # workdir and tool config keeps the prompt prefix byte-identical
+          # from token 0 so provider KV cache hits on the Stage 2 turn.
+          mkdir -p "$RUNNER_TEMP/opencode-work"
+          cat > "$RUNNER_TEMP/opencode-work/opencode.jsonc" <<'CFG'
           {
             "$schema": "https://opencode.ai/config.json",
             "policies": [
@@ -153,6 +149,59 @@ jobs:
             ]
           }
           CFG
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install the agent harness
+        if: steps.preflight.outputs.ready == 'true'
+        # The npm package's postinstall script selects the native binary for
+        # the runner platform, so --ignore-scripts would leave opencode broken.
+        # Lifecycle scripts are allowed for this one pinned package only; that
+        # risk is accepted because the version is pinned and the runner is
+        # throwaway, but it is why BAYLEAF_API_KEY must be an app token limited
+        # to inference.chat and usage.read.
+        run: npm install --global --allow-scripts=@opencode/cli @opencode/cli@2.2.5
+
+      - name: Collect PR and CI context
+        if: steps.preflight.outputs.ready == 'true'
+        timeout-minutes: 10
+        # Fail-open on gh errors: an empty PR body or CI log is better than
+        # skipping Stage 2, and each gap is visible in the step log.
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md" \
+            || echo "gh pr view failed; stage 2 runs without the PR description" >&2
+          : > "$REVIEW_DIR/ci-output.txt"
+          run_ids=$(gh run list --commit "$CI_SHA" --json databaseId,workflowName \
+            --jq '.[] | select(.workflowName != "Review bot") | .databaseId') \
+            || echo "gh run list failed; skipping CI log collection" >&2
+          for run in $run_ids; do
+            gh run watch "$run" --exit-status > /dev/null 2>&1 \
+              || gh run view "$run" --log-failed >> "$RUNNER_TEMP/ci-raw.txt" || true
+          done
+          if [ -f "$RUNNER_TEMP/ci-raw.txt" ]; then
+            raw_size=$(wc -c < "$RUNNER_TEMP/ci-raw.txt" | tr -d '[:space:]')
+            tail -c "$CI_LOG_CAP_BYTES" "$RUNNER_TEMP/ci-raw.txt" \
+              | iconv -c -f UTF-8 -t UTF-8 > "$REVIEW_DIR/ci-output.txt"
+            if [ "$raw_size" -gt "$CI_LOG_CAP_BYTES" ]; then
+              printf '> CI logs truncated: showing the last %s of %s bytes.\n\n' \
+                "$CI_LOG_CAP_BYTES" "$raw_size" \
+                | cat - "$REVIEW_DIR/ci-output.txt" > "$RUNNER_TEMP/ci-tmp" \
+                && mv "$RUNNER_TEMP/ci-tmp" "$REVIEW_DIR/ci-output.txt"
+            fi
+          fi
+
+      - name: Stage 1 - diff-only review
+        if: steps.preflight.outputs.ready == 'true'
+        shell: bash
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/review-lib.sh"
 
           gh pr diff "$PR" --repo "$GH_REPO" > "$RUNNER_TEMP/pr.diff"
           diff_chars=$(wc -c < "$RUNNER_TEMP/pr.diff" | tr -d '[:space:]')
@@ -186,7 +235,7 @@ jobs:
           completed=false
           for alias in $(choose "$STAGE1_PRO_MIN_USD"); do
             (
-              cd "$STAGE1_DIR"
+              cd "$RUNNER_TEMP/opencode-work"
               timeout --kill-after=10 300 opencode run --standalone \
                 --model "bayleaf/$alias" --format json \
                 < "$RUNNER_TEMP/stage1-prompt.md"
@@ -206,25 +255,6 @@ jobs:
           if [ "$completed" != true ]; then
             printf '%s\n' '## Diff review' 'A diff-only review could not be produced; the deeper review below will update this file.' > "$REVIEW_DIR/review.md"
           fi
-
-      - name: Collect PR and CI context
-        if: steps.preflight.outputs.ready == 'true'
-        timeout-minutes: 10
-        # Fail-open on gh errors: an empty PR body or CI log is better than
-        # skipping Stage 2, and each gap is visible in the step log.
-        run: |
-          gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md" \
-            || echo "gh pr view failed; stage 2 runs without the PR description" >&2
-          : > "$REVIEW_DIR/ci-output.txt"
-          run_ids=$(gh run list --commit "$CI_SHA" --json databaseId,workflowName \
-            --jq '.[] | select(.workflowName != "Review bot") | .databaseId') \
-            || echo "gh run list failed; skipping CI log collection" >&2
-          for run in $run_ids; do
-            gh run watch "$run" --exit-status > /dev/null 2>&1 || gh run view "$run" --log-failed >> "$REVIEW_DIR/ci-output.txt" || true
-          done
-        env:
-          REVIEW_DIR: ${{ runner.temp }}/review
-          GH_TOKEN: ${{ github.token }}
 
       - name: Stage 2 - tool-using review that updates the review
         if: steps.preflight.outputs.ready == 'true'
