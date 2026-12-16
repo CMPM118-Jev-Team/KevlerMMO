@@ -1,0 +1,26 @@
+#!/bin/sh
+# The project entry point. `./mmo --list` shows the tasks.
+#
+# Starts the project venv so nobody types `.venv/bin/python`. The script may be
+# symlinked from a directory on PATH; the link is resolved back to this repo, so
+# `mmo fast_tests` works from any directory. On Windows use `mmo.cmd`.
+set -eu
+
+self=$0
+while [ -L "$self" ]; do
+	link=$(readlink "$self")
+	case $link in
+	/*) self=$link ;;
+	*) self=$(dirname "$self")/$link ;;
+	esac
+done
+root=$(CDPATH= cd "$(dirname "$self")" && pwd)
+
+for python in "$root/.venv/bin/python" "$root/.venv/Scripts/python.exe"; do
+	if [ -f "$python" ]; then
+		exec "$python" "$root/scripts/devcli.py" "$@"
+	fi
+done
+
+echo "mmo: no .venv in $root. Run: python scripts/dev_setup.py" >&2
+exit 1
