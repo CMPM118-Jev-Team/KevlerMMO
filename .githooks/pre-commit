@@ -1,0 +1,4 @@
+#!/bin/sh
+# git runs this through core.hooksPath, so `git commit` needs no activation and
+# no wrapper. The shared body is in `_hook.sh`.
+exec sh "$(dirname "$0")/_hook.sh" pre-commit "$@"
