@@ -134,6 +134,7 @@ def test_the_plan_question_offers_every_plan_and_waiting():
 	question = questions["plan"]
 	assert question["type"] == "choice"
 	assert "drop by 5 every tick" in question["instructions"]
+	assert "`task.complete` is true the task gives no more reward" in question["instructions"]
 	assert question["criteria"] == {
 		"drink": "Drink at water, refilling water to 100: 1 step, offset (+0,-1)",
 		"stay": "Wait here until something changes",

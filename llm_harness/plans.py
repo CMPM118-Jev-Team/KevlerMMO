@@ -125,8 +125,9 @@ def plan_questions(menu: tuple[Plan, ...]) -> dict[str, dict]:
 				f"`you.food` and `you.water` (max {C.RESOURCE_MAX}) each drop by {C.FOOD_LOSS} "
 				f"every tick; at 0, `you` lose {C.STARVE_DAMAGE} health per tick for each. "
 				f"Health regenerates {C.REGEN_PER_TICK} per tick while both are above "
-				f"{C.REGEN_ABOVE}. Nothing is eaten, drunk or fled automatically: only the plan "
-				"`you` pick happens. Pick what best advances `task.text` while keeping `you` alive."
+				f"{C.REGEN_ABOVE}. Pick what best advances `task.text` while keeping `you` alive. "
+				"Once `task.complete` is true the task gives no more reward; then focus on "
+				"staying alive."
 			),
 			"criteria": {**criteria, WAIT: "Wait here until something changes"},
 		}
