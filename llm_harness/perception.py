@@ -124,6 +124,17 @@ class Item:
 
 
 @dataclass(frozen=True)
+class Sale:
+	"""How the agent's finished listings of one item at one price went."""
+
+	type_id: int
+	level: int
+	price: int
+	sold: int
+	unsold: int
+
+
+@dataclass(frozen=True)
 class Listing:
 	"""One affordable market row."""
 
@@ -168,6 +179,7 @@ class Snapshot:
 	market: tuple[Listing, ...]
 	options: tuple[Option, ...]
 	history: tuple[str, ...] = ()
+	sales: tuple[Sale, ...] = ()
 	held_style: str = "melee"  # the held weapon's attack style; melee for bare hands or a tool
 
 
@@ -396,6 +408,7 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 		"entities": [entity_state(entity) for entity in snapshot.entities[:entity_limit]],
 		"inventory": [item_state(item) for item in snapshot.inventory],
 		"market": [listing_state(listing) for listing in snapshot.market],
+		"your_sales": [sale_state(sale) for sale in snapshot.sales],
 		"legal": legal_view(snapshot.options),
 		"history": list(snapshot.history[-8:]),
 	}
@@ -426,6 +439,17 @@ def item_state(item: Item) -> dict:
 		"quantity": item.quantity,
 		"equipped": item.equipped,
 		**listed,
+	}
+
+
+def sale_state(sale: Sale) -> dict:
+	"""The JSON shape of one row of the sales record."""
+	return {
+		"item": ITEM_NAMES.get(sale.type_id, f"item{sale.type_id}"),
+		"level": sale.level,
+		"price": sale.price,
+		"sold": sale.sold,
+		"unsold": sale.unsold,
 	}
 
 

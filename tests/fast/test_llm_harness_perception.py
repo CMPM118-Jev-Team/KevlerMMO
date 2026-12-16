@@ -9,6 +9,7 @@ from llm_harness.perception import (
 	Item,
 	Listing,
 	Option,
+	Sale,
 	describe_entity,
 	describe_item,
 	legal_view,
@@ -171,6 +172,13 @@ def test_a_listed_item_shows_its_price_and_others_do_not():
 	assert "listed_for" not in second
 	assert describe_item(listed) == "ration level 1, quantity 2, listed for 10 gold"
 	assert render_inventory((listed,)) == "[0] ration lvl=1 qty=2 (listed for 10g)"
+
+
+def test_to_state_reports_how_earlier_listings_went():
+	assert to_state(make_snapshot())["your_sales"] == []
+	assert to_state(make_snapshot(sales=(Sale(16, 1, 2, 3, 1),)))["your_sales"] == [
+		{"item": "ration", "level": 1, "price": 2, "sold": 3, "unsold": 1}
+	]
 
 
 def test_to_state_keeps_history_short():

@@ -8,12 +8,14 @@ simulator.
 from collections.abc import Sequence
 
 from nmmo.core.tile import TileState
+from nmmo.lib.event_code import EventCode
+from nmmo.lib.event_log import EventState
 from nmmo.systems.item import ItemState
 
 from llm_harness.actions import options_from_masks
 from llm_harness.combat import preview_damage
-from llm_harness.constants import NPC_TYPES
-from llm_harness.perception import STYLES, Entity, Item, Listing, Snapshot
+from llm_harness.constants import LISTING_TICKS, NPC_TYPES
+from llm_harness.perception import STYLES, Entity, Item, Listing, Sale, Snapshot
 
 TILE_COLS = TileState.State.attr_name_to_col
 ITEM_COLS = ItemState.State.attr_name_to_col
@@ -78,6 +80,7 @@ def snapshot(
 		options=options,
 		history=tuple(history),
 		held_style=held,
+		sales=_sales(env.realm, int(me.id)),
 	)
 
 
@@ -161,6 +164,28 @@ def _inventory(view) -> tuple[Item, ...]:
 			)
 		)
 	return tuple(items)
+
+
+def _sales(realm, my_id: int, limit: int = 8) -> tuple[Sale, ...]:
+	"""How the agent's finished listings went, counted per item, level and price, latest
+	first. Read from nmmo's event log: a sale is another agent's BUY_ITEM of the same item
+	while the listing was up. Listings that are still up are left out."""
+	events, col = realm.datastore, realm.event_log.attr_to_col
+	listed = EventState.Query.by_event(events, EventCode.LIST_ITEM)
+	listed = listed[listed[:, col["ent_id"]] == my_id]
+	if not len(listed):
+		return ()
+	bought = EventState.Query.by_event(events, EventCode.BUY_ITEM)
+	buys = {(int(row[col["item_id"]]), int(row[col["tick"]])) for row in bought}
+	counts: dict[tuple[int, int, int], list[int]] = {}
+	for row in sorted(listed, key=lambda row: -row[col["tick"]]):
+		item_id, tick = int(row[col["item_id"]]), int(row[col["tick"]])
+		sold = any((item_id, tick + up) in buys for up in range(1, LISTING_TICKS + 1))
+		if not sold and realm.tick - tick < LISTING_TICKS:
+			continue
+		key = (int(row[col["item_type"]]), int(row[col["level"]]), int(row[col["price"]]))
+		counts.setdefault(key, [0, 0])[0 if sold else 1] += 1
+	return tuple(Sale(*key, *count) for key, count in list(counts.items())[:limit])
 
 
 def _market(view, gold: int, my_id: int, limit: int = 12) -> tuple[Listing, ...]:

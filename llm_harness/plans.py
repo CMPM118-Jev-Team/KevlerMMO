@@ -51,7 +51,11 @@ TRADES = {
 		f"List an item for sale (it sells only if someone buys it within {C.LISTING_TICKS} ticks)",
 		(
 			("sell_item", "Which item should `you` sell?"),
-			("sell_price", "For how much gold?"),
+			(
+				"sell_price",
+				"For how much gold? `your_sales` counts how your earlier listings at each "
+				"price went: sold, or unsold and taken down.",
+			),
 		),
 	),
 	"buy": ("Buy an item from the market", (("buy_listing", "Which listing should `you` buy?"),)),

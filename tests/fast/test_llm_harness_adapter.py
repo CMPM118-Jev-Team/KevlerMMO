@@ -16,7 +16,7 @@ from nmmo.systems import item as nmmo_item
 from llm_harness import constants as C
 from llm_harness.adapter import snapshot
 from llm_harness.combat import preview_damage
-from llm_harness.perception import STYLES
+from llm_harness.perception import STYLES, Sale
 
 
 def spawn_beside(env, agent_id: int, danger: float):
@@ -96,3 +96,37 @@ def test_an_agent_sees_its_own_listing_in_its_inventory_and_not_as_a_purchase(tm
 		obs, *_ = env.step({})
 		ticks += 1
 	assert ticks == C.LISTING_TICKS
+
+
+def test_the_sales_record_counts_sold_and_unsold_listings(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	seller, buyer = env.realm.players[1], env.realm.players[2]
+	for item in (nmmo_item.Ration(env.realm, 1), nmmo_item.Whetstone(env.realm, 1)):
+		seller.inventory.receive(item)
+	buyer.inventory.receive(nmmo_item.Whetstone(env.realm, 1))  # a bought stack merges into it
+	buyer.gold.update(50)
+	obs, *_ = env.step({})
+
+	def sell(name: str, gold: int, *, bought: bool):
+		"""List the item, then have agent 2 buy it at once or let the listing run out."""
+		nonlocal obs
+		slot = next(i.slot for i in snapshot(env, 1, obs).inventory if i.name == name)
+		obs, *_ = env.step({1: {"Sell": {"InventoryItem": slot, "Price": gold - 1}}})
+		before = snapshot(env, 1, obs).sales
+		if bought:
+			row = snapshot(env, 2, obs).market[0].index
+			obs, *_ = env.step({2: {"Buy": {"MarketItem": row}}})
+		for _ in range(0 if bought else C.LISTING_TICKS):
+			obs, *_ = env.step({})
+		return before
+
+	assert sell("ration", 20, bought=False) == ()  # still up, so not counted yet
+	assert snapshot(env, 1, obs).sales == (Sale(16, 1, 20, 0, 1),)
+	sell("ration", 5, bought=True)
+	sell("whetstone", 2, bought=True)
+	assert [(s.price, s.sold, s.unsold) for s in snapshot(env, 1, obs).sales] == [
+		(2, 1, 0),
+		(5, 1, 0),
+		(20, 0, 1),
+	]
+	assert snapshot(env, 2, obs).sales == ()  # the buyer listed nothing
