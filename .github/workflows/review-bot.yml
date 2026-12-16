@@ -110,7 +110,9 @@ jobs:
             else
               rc=$?
               if [ "$rc" -eq 124 ]; then
-                status=running
+                if [ "$status" != failed ]; then
+                  status=running
+                fi
               else
                 status=failed
                 gh run view "$run" --log-failed >> "$RUNNER_TEMP/ci-raw.txt" 2>/dev/null || true
@@ -121,17 +123,20 @@ jobs:
           echo "CI status: $status"
 
           if [ -s "$RUNNER_TEMP/ci-raw.txt" ]; then
-            python3 "$RUNNER_TEMP/bot/review_bot.py" redact < "$RUNNER_TEMP/ci-raw.txt" \
-              > "$RUNNER_TEMP/ci-redacted.txt" \
-              || cp "$RUNNER_TEMP/ci-raw.txt" "$RUNNER_TEMP/ci-redacted.txt"
-            raw_size=$(wc -c < "$RUNNER_TEMP/ci-redacted.txt" | tr -d '[:space:]')
-            tail -c "$CI_LOG_CAP_BYTES" "$RUNNER_TEMP/ci-redacted.txt" \
-              | iconv -c -f UTF-8 -t UTF-8 > "$REVIEW_DIR/ci-output.txt"
-            if [ "$raw_size" -gt "$CI_LOG_CAP_BYTES" ]; then
-              printf '> CI logs truncated: showing the last %s of %s bytes.\n\n' \
-                "$CI_LOG_CAP_BYTES" "$raw_size" \
-                | cat - "$REVIEW_DIR/ci-output.txt" > "$RUNNER_TEMP/ci-tmp" \
-                && mv "$RUNNER_TEMP/ci-tmp" "$REVIEW_DIR/ci-output.txt"
+            if python3 "$RUNNER_TEMP/bot/review_bot.py" redact < "$RUNNER_TEMP/ci-raw.txt" \
+                > "$RUNNER_TEMP/ci-redacted.txt"; then
+              raw_size=$(wc -c < "$RUNNER_TEMP/ci-redacted.txt" | tr -d '[:space:]')
+              tail -c "$CI_LOG_CAP_BYTES" "$RUNNER_TEMP/ci-redacted.txt" \
+                | iconv -c -f UTF-8 -t UTF-8 > "$REVIEW_DIR/ci-output.txt"
+              if [ "$raw_size" -gt "$CI_LOG_CAP_BYTES" ]; then
+                printf '> CI logs truncated: showing the last %s of %s bytes.\n\n' \
+                  "$CI_LOG_CAP_BYTES" "$raw_size" \
+                  | cat - "$REVIEW_DIR/ci-output.txt" > "$RUNNER_TEMP/ci-tmp" \
+                  && mv "$RUNNER_TEMP/ci-tmp" "$REVIEW_DIR/ci-output.txt"
+              fi
+            else
+              echo "CI log redaction failed; omitting all CI output" >&2
+              : > "$REVIEW_DIR/ci-output.txt"
             fi
           else
             : > "$REVIEW_DIR/ci-output.txt"

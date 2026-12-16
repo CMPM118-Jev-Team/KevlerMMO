@@ -143,8 +143,8 @@ def test_failure_lists_every_attempted_key(bot_env, monkeypatch):
 	monkeypatch.setattr(rb, "chat_completion", fake_chat)
 	rb.run()
 	body = (review / "review.md").read_text()
-	assert "BAYLEAF_API_KEY: HTTP 403" in body
-	assert "BAYLEAF_API_KEY_1: HTTP 403" in body
+	assert "BAYLEAF_API_KEY (pro): HTTP 403" in body
+	assert "BAYLEAF_API_KEY_1 (pro): HTTP 403" in body
 
 
 def test_flash_failure_falls_back_to_tier0_tier1(bot_env, monkeypatch):
@@ -214,6 +214,37 @@ def test_503_then_200_retries(monkeypatch):
 	monkeypatch.setattr(rb.time, "sleep", lambda seconds: None)
 	result = rb.chat_completion(rb.KeyInfo("n", "k"), "pro", "prompt")
 	assert result.text == "ok"
+
+
+def test_empty_response_body_retries_same_key(monkeypatch):
+	responses = [
+		_response({"choices": []}),
+		_response({"choices": [{"message": {"content": "ok"}}]}),
+	]
+	calls = []
+
+	def fake(req, timeout=None):
+		calls.append(req)
+		return responses.pop(0)
+
+	monkeypatch.setattr(rb.urllib.request, "urlopen", fake)
+	monkeypatch.setattr(rb.time, "sleep", lambda seconds: None)
+	result = rb.chat_completion(rb.KeyInfo("n", "k"), "pro", "prompt")
+	assert result.text == "ok"
+	assert len(calls) == 2
+
+
+def test_empty_response_body_exhausts_retries(monkeypatch):
+	monkeypatch.setattr(
+		rb.urllib.request,
+		"urlopen",
+		lambda req, timeout=None: _response({"choices": []}),
+	)
+	monkeypatch.setattr(rb.time, "sleep", lambda seconds: None)
+	with pytest.raises(rb.ChatError) as caught:
+		rb.chat_completion(rb.KeyInfo("n", "k"), "pro", "prompt")
+	assert caught.value.retryable
+	assert "empty response body" in caught.value.message
 
 
 def test_reasoning_payload_shape(monkeypatch):

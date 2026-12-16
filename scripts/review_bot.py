@@ -311,6 +311,14 @@ def chat_completion(info: KeyInfo, alias: str, prompt: str, *, sleep=None) -> Ch
 				sleep(float([2, 6][attempt]))
 				continue
 			raise ChatError(message, retryable=True) from None
+		except ChatError as exc:
+			# Retry a retryable error raised from the try body (empty response
+			# body) on the same key. Errors raised inside sibling except blocks
+			# already did their own retries, so they are not caught here.
+			if exc.retryable and attempt < 2:
+				sleep(float([2, 6][attempt]))
+				continue
+			raise
 	raise ChatError("chat call exhausted retries")
 
 
@@ -565,7 +573,7 @@ def run() -> None:
 				_write(review_md, result.text.rstrip() + footer(result, alias, info, flash_result))
 				log(f"review completed with {alias} on {info.name}")
 				return
-			attempts.append(f"{info.name}: {message}")
+			attempts.append(f"{info.name} ({alias}): {message}")
 			log(f"{alias} on {info.name} failed: {message}")
 			if auth:
 				break

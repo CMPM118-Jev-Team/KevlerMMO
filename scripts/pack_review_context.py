@@ -309,6 +309,35 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 	print(f"prepare: {len(t0_list)} tier0, {len(t1_list)} tier1, {len(candidates)} candidates")
 
 
+def _render_manifest(
+	included_full: list[str],
+	included_truncated: list[dict],
+	skipped_large: list[str],
+	rejected_paths: list[str],
+	omitted: list[str],
+	omitted_count: int,
+	total: int,
+	repo_cap: int,
+) -> str:
+	"""Describe what the packed context contains and what was dropped."""
+	lines = ["# Repository context manifest\n"]
+	lines.append(f"Total packed: {total} bytes (cap {repo_cap})\n")
+	lines.append(f"\n## Included full files ({len(included_full)})\n")
+	lines.extend(f"- {f}\n" for f in included_full)
+	if included_truncated:
+		lines.append(f"\n## Included truncated files ({len(included_truncated)})\n")
+		lines.extend(f"- {i['path']} ({i['bytes']} bytes)\n" for i in included_truncated)
+	if skipped_large:
+		lines.append(f"\n## Skipped large files ({len(skipped_large)})\n")
+		lines.extend(f"- {f}\n" for f in skipped_large)
+	if rejected_paths:
+		lines.append(f"\n## Rejected unsafe or untracked paths ({len(rejected_paths)})\n")
+		lines.extend(f"- {f}\n" for f in rejected_paths)
+	lines.append(f"\n## Omitted files: {omitted_count}\n")
+	lines.extend(f"- {f}\n" for f in omitted)
+	return "".join(lines)
+
+
 def cmd_pack(args: argparse.Namespace) -> None:
 	"""Deduplicate, truncate, and pack files into repo-context.md."""
 	with open(args.candidates) as fh:
@@ -339,14 +368,14 @@ def cmd_pack(args: argparse.Namespace) -> None:
 	included_truncated: list[dict] = []
 	skipped_large: list[str] = []
 	omitted: list[str] = []
-	rejected = 0
+	rejected_paths: list[str] = []
 	total = 0
 	body_parts: list[str] = []
 
 	for path in ordered:
 		full = _validated_path(git_dir, path, allowlist, tier0_set)
 		if full is None:
-			rejected += 1
+			rejected_paths.append(path)
 			continue
 		if not os.path.isfile(full) or _is_binary(path):
 			continue
@@ -380,37 +409,33 @@ def cmd_pack(args: argparse.Namespace) -> None:
 		body_parts.append(block)
 		total += block_bytes
 
-	if rejected:
-		print(f"pack: rejected {rejected} unsafe or untracked paths", file=sys.stderr)
+	if rejected_paths:
+		print(
+			f"pack: rejected {len(rejected_paths)} unsafe or untracked paths",
+			file=sys.stderr,
+		)
 	unaccounted = (
 		len(ordered)
 		- len(included_full)
 		- len(included_truncated)
 		- len(skipped_large)
-		- rejected
+		- len(rejected_paths)
 		- len(omitted)
 	)
 	omitted_count = len(omitted) + unaccounted
-
-	manifest = ["# Repository context manifest\n"]
-	manifest.append(f"Total packed: {total} bytes (cap {repo_cap})\n")
-	manifest.append(f"\n## Included full files ({len(included_full)})\n")
-	for f in included_full:
-		manifest.append(f"- {f}\n")
-	if included_truncated:
-		manifest.append(f"\n## Included truncated files ({len(included_truncated)})\n")
-		for item in included_truncated:
-			manifest.append(f"- {item['path']} ({item['bytes']} bytes)\n")
-	if skipped_large:
-		manifest.append(f"\n## Skipped large files ({len(skipped_large)})\n")
-		for f in skipped_large:
-			manifest.append(f"- {f}\n")
-	manifest.append(f"\n## Omitted files: {omitted_count}\n")
-	for f in omitted:
-		manifest.append(f"- {f}\n")
+	manifest = _render_manifest(
+		included_full,
+		included_truncated,
+		skipped_large,
+		rejected_paths,
+		omitted,
+		omitted_count,
+		total,
+		repo_cap,
+	)
 
 	with open(args.output, "w") as fh:
-		fh.write("".join(manifest))
+		fh.write(manifest)
 		fh.write("\n---\n")
 		fh.write("".join(body_parts))
 	print(

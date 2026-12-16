@@ -273,8 +273,11 @@ def test_pack_rejects_unsafe_and_untracked_paths(tmp_path, monkeypatch):
 	)
 	content = out_path.read_text()
 	assert "## safe.py" in content
-	assert "untracked.py" not in content
-	assert "etc/passwd" not in content
+	assert "Rejected unsafe or untracked paths (3)" in content
+	assert "- ../etc/passwd" in content
+	assert "- untracked.py" in content
+	assert f"- {outside}" in content
+	assert "## untracked.py" not in content
 	assert "do-not-read" not in content
 
 
