@@ -24,7 +24,7 @@ allowance() {
 allowance_for_key() {
   local key="$1"
   curl -fsS --retry 2 --retry-all-errors \
-    -H "Authorization: Bearer $key" -H 'User-Agent: review-bot/1.0' \
+    -H "Authorization: Bearer ${key}" -H 'User-Agent: review-bot/1.0' \
     "$BAYLEAF_USAGE_URL" > "$RUNNER_TEMP/usage.json" || return 1
   jq -r '
     def n: if type == "number" then . else null end;
@@ -37,13 +37,11 @@ allowance_for_key() {
 }
 
 # Probe every BAYLEAF_API_KEY* env var, set BEST_NAME / BEST_KEY /
-# BEST_ALLOWANCE to the highest-balance key, and write ranked fallback keys
-# (chmod 600) to $RUNNER_TEMP/fallback-keys.txt for 403 failover in Stage 1.
-# Returns 1 if no valid key was found. Logs only the env var name and numeric
-# balance; never prints a key value.
+# BEST_ALLOWANCE to the highest-balance key. Returns 1 if no valid key
+# was found. Logs only the env var name and numeric balance; never
+# prints a key value.
 choose_best_key() {
   BEST_NAME="" BEST_KEY="" BEST_ALLOWANCE=-1
-  : > "$RUNNER_TEMP/fallback-keys.txt"
   local name val bal
   for name in BAYLEAF_API_KEY BAYLEAF_API_KEY_1 BAYLEAF_API_KEY_2 BAYLEAF_API_KEY_3 BAYLEAF_API_KEY_4 BAYLEAF_API_KEY_5; do
     val="${!name}"
@@ -67,9 +65,7 @@ choose_best_key() {
       BEST_KEY="$val"
       BEST_ALLOWANCE="$bal"
     fi
-    echo "$name=$val" >> "$RUNNER_TEMP/fallback-keys.txt"
   done
-  chmod 600 "$RUNNER_TEMP/fallback-keys.txt"
   [ -n "$BEST_KEY" ]
 }
 
@@ -86,4 +82,21 @@ choose() {
   else
     echo "$FLASH_MODELS"
   fi
+}
+
+# Read text on stdin and write it to stdout with likely credentials replaced.
+# CI logs pass through this before they enter a model prompt: GitHub's log
+# masking only covers registered secrets, so a token echoed by a test or a
+# third-party tool could otherwise leave the repository via the model API.
+# Covers sk-* API keys, GitHub tokens (ghp_/gho_/ghu_/ghs_/ghr_, github_pat_),
+# AWS access key IDs, bearer headers, and NAME=value pairs whose name ends in
+# KEY, TOKEN, SECRET or PASSWORD.
+redact_secrets() {
+  sed -E \
+    -e 's/sk-[A-Za-z0-9_-]{16,}/[REDACTED]/g' \
+    -e 's/gh[pousr]_[A-Za-z0-9]{30,}/[REDACTED]/g' \
+    -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED]/g' \
+    -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
+    -e 's/([Bb]earer )[A-Za-z0-9._~+\/=-]{8,}/\1[REDACTED]/g' \
+    -e 's/([A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Za-z0-9_]*[=:] *)[^[:space:]"'"'"']+/\1[REDACTED]/g'
 }

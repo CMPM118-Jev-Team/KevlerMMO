@@ -6,11 +6,16 @@
 # block and the list in choose_best_key (.github/scripts/review-lib.sh).
 # The review rules live in REVIEWBOT.md at the repository root. The bot
 # never pushes or commits.
+# Runs on open, reopen, ready-for-review and every push (synchronize). The
+# concurrency group cancels an in-flight review when a newer push arrives, so
+# only the latest head is billed to completion.
+# Stage 2 has no tools: it resumes Stage 1's session and sees only the packed
+# repository files, PR description and redacted CI logs given in its prompt.
 name: Review bot
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review, synchronize]
 
 permissions: {}
 
@@ -171,6 +176,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          . "$RUNNER_TEMP/review-lib.sh"
           gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md" \
             || echo "gh pr view failed; stage 2 runs without the PR description" >&2
           : > "$REVIEW_DIR/ci-output.txt"
@@ -182,6 +188,9 @@ jobs:
               || gh run view "$run" --log-failed >> "$RUNNER_TEMP/ci-raw.txt" || true
           done
           if [ -f "$RUNNER_TEMP/ci-raw.txt" ]; then
+            # Redact likely credentials before the logs enter the model prompt.
+            redact_secrets < "$RUNNER_TEMP/ci-raw.txt" > "$RUNNER_TEMP/ci-redacted.txt"
+            mv "$RUNNER_TEMP/ci-redacted.txt" "$RUNNER_TEMP/ci-raw.txt"
             raw_size=$(wc -c < "$RUNNER_TEMP/ci-raw.txt" | tr -d '[:space:]')
             tail -c "$CI_LOG_CAP_BYTES" "$RUNNER_TEMP/ci-raw.txt" \
               | iconv -c -f UTF-8 -t UTF-8 > "$REVIEW_DIR/ci-output.txt"

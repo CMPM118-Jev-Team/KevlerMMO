@@ -145,6 +145,8 @@ def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
 					add(hit)
 				if len(candidates) >= 15:
 					break
+		if len(candidates) >= 15:
+			break
 	return candidates
 
 
@@ -229,7 +231,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
 		body_parts.append(block)
 		total += block_bytes
 
-	remaining = len(ordered) - len(included_full) - len(included_truncated)
+	remaining = len(ordered) - len(included_full) - len(included_truncated) - len(skipped_large)
 
 	manifest = ["# Repository context manifest\n"]
 	manifest.append(f"Total packed: {total} bytes (cap {repo_cap})\n")

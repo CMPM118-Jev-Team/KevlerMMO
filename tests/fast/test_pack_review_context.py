@@ -138,6 +138,32 @@ def test_pack_failopen_without_ranked(tmp_path):
 	assert "b.py" in content
 
 
+def test_pack_remaining_subtracts_skipped_large(tmp_path):
+	(tmp_path / "big.py").write_text("x" * 201_000)
+	(tmp_path / "small.py").write_text("# small\n")
+	candidates = {
+		"tier0": ["big.py", "small.py"],
+		"tier1": [],
+		"candidates": [],
+	}
+	cand_path = tmp_path / "candidates.json"
+	cand_path.write_text(json.dumps(candidates))
+	out_path = tmp_path / "repo-context.md"
+	prc.cmd_pack(
+		_ns(
+			git_dir=str(tmp_path),
+			candidates=str(cand_path),
+			ranked=None,
+			output=str(out_path),
+			repo_cap=100_000,
+			file_cap=16_000,
+		)
+	)
+	content = out_path.read_text()
+	assert "Skipped large files (1)" in content
+	assert "Omitted files: 0" in content
+
+
 def test_prepare_identifies_tier0_and_tier1(tmp_path, monkeypatch):
 	(tmp_path / "AGENTS.md").write_text("# rules\n")
 	(tmp_path / "tach.toml").write_text('source_roots = ["."]\n')
