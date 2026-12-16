@@ -66,6 +66,10 @@ def test_reach_and_vision_match_the_harness_config(config):
 	assert config.PLAYER_VISION_RADIUS == MAP_RADIUS
 
 
+def test_listings_last_as_long_as_in_the_harness_config(config):
+	assert config.EXCHANGE_LISTING_DURATION == C.LISTING_TICKS
+
+
 def test_hunger_matches_the_harness_config(config):
 	assert config.RESOURCE_DEPLETION_RATE == C.FOOD_LOSS
 	assert config.RESOURCE_STARVATION_RATE == C.STARVE_DAMAGE

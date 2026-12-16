@@ -48,8 +48,11 @@ WAIT = "stay"  # the answer that keeps the agent where it is
 # the follow-up question (name, text) for each detail
 TRADES = {
 	"sell": (
-		"Sell an item",
-		(("sell_item", "Which item should `you` sell?"), ("sell_price", "For how much gold?")),
+		f"List an item for sale (it sells only if someone buys it within {C.LISTING_TICKS} ticks)",
+		(
+			("sell_item", "Which item should `you` sell?"),
+			("sell_price", "For how much gold?"),
+		),
 	),
 	"buy": ("Buy an item from the market", (("buy_listing", "Which listing should `you` buy?"),)),
 	"give": (
@@ -220,7 +223,7 @@ def _trades(snapshot: Snapshot) -> list[Plan]:
 		parts = [int(part) for part in option.option_id.split(":")[1:]]
 		if option.head == "Sell":
 			labels = (items.get(parts[0], f"item in slot {parts[0]}"), f"{parts[1]} gold")
-			desc = f"Sell the {labels[0]} for {labels[1]}"
+			desc = f"List the {labels[0]} for sale at {labels[1]}"
 		elif option.head == "Buy":
 			labels = (listings.get(parts[0], f"listing {parts[0]}"),)
 			desc = f"Buy the {labels[0]}"

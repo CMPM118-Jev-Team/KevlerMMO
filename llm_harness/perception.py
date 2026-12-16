@@ -108,13 +108,14 @@ class Entity:
 
 @dataclass(frozen=True)
 class Item:
-	"""One inventory slot."""
+	"""One inventory slot. ``listed_price`` is what it is for sale at, 0 when not listed."""
 
 	slot: int
 	type_id: int
 	level: int
 	quantity: int
 	equipped: bool
+	listed_price: int = 0
 
 	@property
 	def name(self) -> str:
@@ -194,6 +195,8 @@ def describe_entity(entity: Entity) -> str:
 def describe_item(item: Item) -> str:
 	"""One line naming an inventory item."""
 	suffix = ", equipped" if item.equipped else ""
+	if item.listed_price:
+		suffix += f", listed for {item.listed_price} gold"
 	return f"{item.name} level {item.level}, quantity {item.quantity}{suffix}"
 
 
@@ -241,6 +244,8 @@ def render_inventory(inventory: tuple[Item, ...]) -> str:
 	rows = []
 	for item in inventory:
 		suffix = " (equipped)" if item.equipped else ""
+		if item.listed_price:
+			suffix += f" (listed for {item.listed_price}g)"
 		rows.append(f"[{item.slot}] {item.name} lvl={item.level} qty={item.quantity}{suffix}")
 	return "\n".join(rows)
 
@@ -411,13 +416,16 @@ def entity_state(entity: Entity) -> dict:
 
 
 def item_state(item: Item) -> dict:
-	"""The JSON shape of one inventory item, shared by ``to_state`` and ``frame``."""
+	"""The JSON shape of one inventory item, shared by ``to_state`` and ``frame``.
+	``listed_for`` is there only while the item is on the market."""
+	listed = {"listed_for": item.listed_price} if item.listed_price else {}
 	return {
 		"slot": item.slot,
 		"item": item.name,
 		"level": item.level,
 		"quantity": item.quantity,
 		"equipped": item.equipped,
+		**listed,
 	}
 
 

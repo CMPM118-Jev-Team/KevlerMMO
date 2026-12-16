@@ -33,6 +33,9 @@ RESOURCE_MAX = 100
 REGEN_ABOVE = 50
 REGEN_PER_TICK = 10
 
+# EXCHANGE_LISTING_DURATION: ticks a listing stays on the market before it is taken down
+LISTING_TICKS = 3
+
 # nmmo.entity.npc: the npc_type each NPC class passes to NPC.__init__
 NPC_TYPES = {1: "passive", 2: "neutral", 3: "hostile"}
 

@@ -47,13 +47,15 @@ def snapshot(
 	held = _held_style(me_live.equipment.held.item) if me_live else "melee"
 	entities = _entities(env, view, me)
 	gold = int(me.gold)
-	market = _market(view, gold)
+	market = _market(view, gold, int(me.id))
 	inventory = _inventory(view)
 	options = options_from_masks(
 		agent_obs["ActionTargets"],
 		targets=[entity.index for entity in entities],
 		market_rows=[listing.index for listing in market],
-		item_kinds={i.slot: (i.type_id, i.level, i.quantity, i.equipped) for i in inventory},
+		item_kinds={
+			i.slot: (i.type_id, i.level, i.quantity, i.equipped, i.listed_price) for i in inventory
+		},
 		listing_kinds={row.index: (row.type_id, row.level, row.price) for row in market},
 	)
 
@@ -155,19 +157,21 @@ def _inventory(view) -> tuple[Item, ...]:
 				level=int(row[ITEM_COLS["level"]]),
 				quantity=int(row[ITEM_COLS["quantity"]]),
 				equipped=bool(row[ITEM_COLS["equipped"]]),
+				listed_price=int(row[ITEM_COLS["listed_price"]]),
 			)
 		)
 	return tuple(items)
 
 
-def _market(view, gold: int, limit: int = 12) -> tuple[Listing, ...]:
+def _market(view, gold: int, my_id: int, limit: int = 12) -> tuple[Listing, ...]:
+	"""The cheapest listings the agent can buy: affordable, and not its own."""
 	if view.market is None:
 		return ()
 	listings = []
 	for index in range(view.market.len):
 		row = view.market.values[index]
 		price = int(row[ITEM_COLS["listed_price"]])
-		if price <= 0 or price > gold:
+		if price <= 0 or price > gold or int(row[ITEM_COLS["owner_id"]]) == my_id:
 			continue
 		listings.append(
 			Listing(

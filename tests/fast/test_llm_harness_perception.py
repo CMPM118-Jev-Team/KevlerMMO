@@ -6,11 +6,14 @@ from llm_harness_fixtures import full_menu, full_snapshot, make_snapshot
 from llm_harness.perception import (
 	MAP_WIDTH,
 	Entity,
+	Item,
 	Listing,
 	Option,
 	describe_entity,
+	describe_item,
 	legal_view,
 	render_entities,
+	render_inventory,
 	render_map,
 	render_market,
 	render_prompt,
@@ -159,6 +162,15 @@ def test_to_state_is_json_serialisable_and_names_its_parts():
 	assert state["market"][0] == {"buy_index": 4, "item": "spear", "level": 3, "price": 4}
 	assert state["legal"] == legal_view(full_snapshot().options)
 	assert state["history"] == ["tick 9: move:north -> +0.00"]
+
+
+def test_a_listed_item_shows_its_price_and_others_do_not():
+	listed, plain = Item(0, 16, 1, 2, False, listed_price=10), Item(1, 5, 1, 1, False)
+	first, second = to_state(make_snapshot(inventory=(listed, plain)))["inventory"]
+	assert first["listed_for"] == 10
+	assert "listed_for" not in second
+	assert describe_item(listed) == "ration level 1, quantity 2, listed for 10 gold"
+	assert render_inventory((listed,)) == "[0] ration lvl=1 qty=2 (listed for 10g)"
 
 
 def test_to_state_keeps_history_short():

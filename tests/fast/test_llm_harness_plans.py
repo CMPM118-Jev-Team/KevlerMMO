@@ -96,7 +96,7 @@ def test_market_give_and_destroy_options_become_one_tick_plans():
 		)
 	)
 	spear, player = "spear level 1, quantity 1", describe_entity(friend)
-	assert got["sell:0:10"].desc == f"Sell the {spear} for 10 gold"
+	assert got["sell:0:10"].desc == f"List the {spear} for sale at 10 gold"
 	assert got["buy:4"].desc == "Buy the ration level 2 for 6 gold"
 	assert got["give:0:3"].desc == f"Give the {spear} to the {player}"
 	assert got["give_gold:3:1"].desc == f"Give 1 gold to the {player}"
@@ -112,7 +112,10 @@ def test_trades_of_one_type_are_one_entry_with_follow_up_questions():
 	questions = plan_questions(menu)
 	assert set(questions) == {"plan", "sell_item"}  # one price, so no price question
 	criteria = questions["plan"]["criteria"]
-	assert criteria["sell"] == "Sell an item; the details are asked separately"
+	assert criteria["sell"] == (
+		"List an item for sale (it sells only if someone buys it within 3 ticks); "
+		"the details are asked separately"
+	)
 	assert criteria["buy:4"] == "Buy the ration level 2 for 6 gold"  # the only buy stays whole
 	assert questions["sell_item"]["criteria"] == {
 		"0": "ration level 1, quantity 1",

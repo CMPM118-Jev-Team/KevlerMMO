@@ -13,6 +13,7 @@ from llm_harness_fixtures import make_small_game
 from nmmo.entity.npc import NPC
 from nmmo.systems import item as nmmo_item
 
+from llm_harness import constants as C
 from llm_harness.adapter import snapshot
 from llm_harness.combat import preview_damage
 from llm_harness.perception import STYLES
@@ -75,3 +76,23 @@ def test_players_keep_the_defaults(world):
 	env, obs, *_ = world
 	you = next(e for e in snapshot(env, 1, obs).entities if e.kind == "you")
 	assert (you.npc_type, you.level, you.dmg_out, you.dmg_in) == (0, 0, 0, 0)
+
+
+def test_an_agent_sees_its_own_listing_in_its_inventory_and_not_as_a_purchase(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	seller, buyer = env.realm.players[1], env.realm.players[2]
+	seller.inventory.receive(nmmo_item.Ration(env.realm, 1))
+	for player in (seller, buyer):
+		player.gold.update(9)
+	obs, *_ = env.step({})
+	slot = next(i.slot for i in snapshot(env, 1, obs).inventory if i.name == "ration")
+	obs, *_ = env.step({1: {"Sell": {"InventoryItem": slot, "Price": 4}}})
+	mine, theirs = snapshot(env, 1, obs), snapshot(env, 2, obs)
+	assert [i.listed_price for i in mine.inventory if i.name == "ration"] == [5]
+	assert mine.market == ()
+	assert [(row.name, row.price) for row in theirs.market] == [("ration", 5)]
+	ticks = 0
+	while any(i.listed_price for i in snapshot(env, 1, obs).inventory):
+		obs, *_ = env.step({})
+		ticks += 1
+	assert ticks == C.LISTING_TICKS
