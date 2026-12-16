@@ -1,0 +1,7 @@
+# Line endings are part of the interface here: Git for Windows runs `.githooks/`
+# through its own `sh`, and a CRLF checkout turns every shebang into a bad
+# interpreter. `mmo.cmd` is the one file cmd.exe wants with CRLF.
+mmo         text eol=lf
+.githooks/* text eol=lf
+*.sh        text eol=lf
+mmo.cmd     text eol=crlf
