@@ -167,3 +167,25 @@ def test_hook_body_explains_a_missing_venv(tmp_path):
 
 	assert result.returncode == 1
 	assert "scripts/dev_setup.py" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+@pytest.mark.parametrize("hook", dev_setup.HOOK_TYPES)
+def test_hook_body_clears_the_repository_git_exports(tmp_path, hook):
+	"""In a linked worktree git runs hooks with GIT_DIR set to the real repository.
+
+	If the tests inherit it, a `git init` in a temporary folder changes that repository.
+	"""
+	repo = init_repo_with_hooks(tmp_path)
+	python = repo / ".venv" / "bin" / "python"
+	python.parent.mkdir(parents=True)
+	python.write_text('#!/bin/sh\necho "dir=$GIT_DIR tree=$GIT_WORK_TREE"\n')
+	python.chmod(0o755)
+	env = {**os.environ, "GIT_DIR": str(repo / ".git"), "GIT_WORK_TREE": str(repo)}
+
+	result = subprocess.run(
+		["sh", f".githooks/{hook}"], cwd=repo, env=env, text=True, capture_output=True
+	)
+
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.strip() == "dir= tree="
