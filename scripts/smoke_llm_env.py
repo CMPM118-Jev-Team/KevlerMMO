@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from llm_harness.actions import action_for
 from llm_harness.adapter import snapshot
-from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks
+from llm_harness.env import make_env, make_tasks
 from llm_harness.perception import render_prompt, to_state
 from llm_harness.plans import plan_questions, plans
 from llm_harness.runner import next_step
@@ -96,7 +96,7 @@ def main() -> int:
 
 		actions = {}
 		for agent_id in alive:
-			snap = snapshot(env, agent_id, obs, task_text=DEFAULT_TASK_TEXT)
+			snap = snapshot(env, agent_id, obs)
 			if not printed:
 				prompt = render_prompt(snap)
 				assert "Neural MMO" in prompt and "Legal actions" in prompt

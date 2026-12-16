@@ -16,6 +16,7 @@ from llm_harness.actions import options_from_masks
 from llm_harness.combat import preview_damage
 from llm_harness.constants import LISTING_TICKS, NPC_TYPES
 from llm_harness.perception import STYLES, Entity, Item, Listing, Sale, Snapshot
+from llm_harness.task_text import describe_task
 
 TILE_COLS = TileState.State.attr_name_to_col
 ITEM_COLS = ItemState.State.attr_name_to_col
@@ -26,9 +27,9 @@ def snapshot(
 	agent_id: int,
 	observations: dict,
 	*,
-	task_text: str = "",
-	task_progress: float = 0.0,
-	task_completed: bool = False,
+	task_text: str | None = None,
+	task_progress: float | None = None,
+	task_completed: bool | None = None,
 	reward: float = 0.0,
 	history: Sequence[str] = (),
 ) -> Snapshot:
@@ -38,6 +39,10 @@ def snapshot(
 	is used for the named ``env.obs[agent_id]`` helpers, which avoid hard-coding
 	the entity and item column layouts here, and for the live entities that the
 	damage preview needs.
+
+	The task sentence, progress and completion come from the agent's own task in
+	``env.agent_task_map`` unless given; ``reward`` is what the agent got on the
+	previous step, which only the caller of ``env.step`` knows.
 	"""
 	view = env.obs[agent_id]
 	me = view.entity(agent_id)
@@ -50,6 +55,13 @@ def snapshot(
 	entities = _entities(env, view, me)
 	gold = int(me.gold)
 	market = _market(view, gold, int(me.id))
+	task = _task(env, agent_id)
+	if task_text is None:
+		task_text = describe_task(*task_kind(task)) if task else ""
+	if task_progress is None:
+		task_progress = task.progress if task else 0.0
+	if task_completed is None:
+		task_completed = task.completed if task else False
 	inventory = _inventory(view)
 	options = options_from_masks(
 		agent_obs["ActionTargets"],
@@ -82,6 +94,19 @@ def snapshot(
 		held_style=held,
 		sales=_sales(env.realm, int(me.id)),
 	)
+
+
+def _task(env, agent_id: int):
+	"""The agent's first task, or None without one."""
+	tasks = getattr(env, "agent_task_map", {}).get(agent_id) or ()
+	return tasks[0] if tasks else None
+
+
+def task_kind(task) -> tuple[str, dict]:
+	"""The predicate name and arguments of an nmmo task. ``task.name`` looks like
+	``(Task_eval_fn:(EquipItem_(1,)_item:Hat_level:3_num_agent:1)_assignee:(1,))``;
+	``spec_name`` is None for nmmo's default task, so it is not used."""
+	return task.name.split("eval_fn:(")[1].split("_(")[0], dict(task.kwargs)
 
 
 def _tiles(view) -> tuple[int, ...]:

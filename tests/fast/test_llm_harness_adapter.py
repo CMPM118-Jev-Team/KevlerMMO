@@ -12,10 +12,13 @@ import numpy as np
 from llm_harness_fixtures import make_small_game
 from nmmo.entity.npc import NPC
 from nmmo.systems import item as nmmo_item
+from nmmo.task import base_predicates as bp
+from nmmo.task.task_spec import TaskSpec
 
 from llm_harness import constants as C
 from llm_harness.adapter import snapshot
 from llm_harness.combat import preview_damage
+from llm_harness.env import make_tasks
 from llm_harness.perception import STYLES, Sale
 
 
@@ -72,10 +75,34 @@ def test_passive_npc_never_hits_back_and_a_wand_attacks_with_magic(world):
 	assert snapshot(env, 2, world[1]).held_style == "mage"
 
 
+def test_nmmo_s_default_task_reads_as_staying_alive(world):
+	env, obs, *_ = world
+	assert snapshot(env, 1, obs).task_text == "Stay alive until the end of the game."
+
+
 def test_players_keep_the_defaults(world):
 	env, obs, *_ = world
 	you = next(e for e in snapshot(env, 1, obs).entities if e.kind == "you")
 	assert (you.npc_type, you.level, you.dmg_out, you.dmg_in) == (0, 0, 0, 0)
+
+
+def test_the_task_sentence_and_progress_come_from_the_agent_s_own_task(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	two_ticks = TaskSpec(eval_fn=bp.TickGE, eval_fn_kwargs={"num_tick": 2})
+	obs, _ = env.reset(seed=1, make_task_fn=lambda: make_tasks(env, two_ticks))
+	first = snapshot(env, 1, obs)
+	assert (first.task_text, first.task_progress, first.task_completed) == (
+		"Stay alive until tick 2.",
+		0.0,
+		False,
+	)
+	obs, *_ = env.step({})
+	assert snapshot(env, 1, obs).task_progress == 0.5
+	obs, *_ = env.step({})
+	done = snapshot(env, 1, obs)
+	assert (done.task_progress, done.task_completed) == (1.0, True)
+	given = snapshot(env, 1, obs, task_text="Eat.", task_progress=0.25, task_completed=False)
+	assert (given.task_text, given.task_progress, given.task_completed) == ("Eat.", 0.25, False)
 
 
 def test_an_agent_sees_its_own_listing_in_its_inventory_and_not_as_a_purchase(tmp_path):
