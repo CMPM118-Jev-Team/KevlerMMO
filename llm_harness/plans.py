@@ -54,7 +54,8 @@ TRADES = {
 			(
 				"sell_price",
 				"For how much gold? `your_sales` counts how your earlier listings at each "
-				"price went: sold, or unsold and taken down.",
+				"price went. If an item went unsold at a price, ask for less than that price; "
+				"if it sold, ask for the same or a little more.",
 			),
 		),
 	),
@@ -138,7 +139,7 @@ def plan_questions(menu: tuple[Plan, ...]) -> dict[str, dict]:
 			if len(answers) > 1:
 				questions[name] = {
 					"type": "choice",
-					"instructions": f'{text} Only used if `you` pick "{group}" in `plan`.',
+					"instructions": text,
 					"criteria": answers,
 				}
 	return questions
