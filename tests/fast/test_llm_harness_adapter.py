@@ -13,10 +13,11 @@ from llm_harness_fixtures import make_small_game
 from nmmo.entity.npc import NPC
 from nmmo.systems import item as nmmo_item
 from nmmo.task import base_predicates as bp
+from nmmo.task.task_api import Task
 from nmmo.task.task_spec import TaskSpec
 
 from llm_harness import constants as C
-from llm_harness.adapter import snapshot
+from llm_harness.adapter import snapshot, task_kind
 from llm_harness.combat import preview_damage
 from llm_harness.env import make_tasks
 from llm_harness.perception import STYLES, Sale
@@ -103,6 +104,16 @@ def test_the_task_sentence_and_progress_come_from_the_agent_s_own_task(tmp_path)
 	assert (done.task_progress, done.task_completed) == (1.0, True)
 	given = snapshot(env, 1, obs, task_text="Eat.", task_progress=0.25, task_completed=False)
 	assert (given.task_text, given.task_progress, given.task_completed) == ("Eat.", 0.25, False)
+
+
+def test_a_task_made_from_a_plain_function_is_named_after_it():
+	def reach_the_coast(_gs):
+		return 0.0
+
+	task = Task(reach_the_coast, [1])
+	assert task_kind(task) == ("reach_the_coast", {})
+	task.name = "my own task"
+	assert task_kind(task) == ("my own task", {})
 
 
 def test_an_agent_sees_its_own_listing_in_its_inventory_and_not_as_a_purchase(tmp_path):

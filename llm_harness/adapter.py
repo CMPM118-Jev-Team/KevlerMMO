@@ -105,8 +105,11 @@ def _task(env, agent_id: int):
 def task_kind(task) -> tuple[str, dict]:
 	"""The predicate name and arguments of an nmmo task. ``task.name`` looks like
 	``(Task_eval_fn:(EquipItem_(1,)_item:Hat_level:3_num_agent:1)_assignee:(1,))``;
+	a task made from a plain function has ``eval_fn:my_function_assignee:`` instead.
 	``spec_name`` is None for nmmo's default task, so it is not used."""
-	return task.name.split("eval_fn:(")[1].split("_(")[0], dict(task.kwargs)
+	name = task.name.split("eval_fn:", 1)[-1]
+	kind = name[1:].split("_(")[0] if name.startswith("(") else name.split("_assignee:")[0]
+	return kind, dict(task.kwargs)
 
 
 def _tiles(view) -> tuple[int, ...]:
