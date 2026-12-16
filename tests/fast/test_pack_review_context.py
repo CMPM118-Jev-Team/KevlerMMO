@@ -276,3 +276,90 @@ def test_pack_rejects_unsafe_and_untracked_paths(tmp_path, monkeypatch):
 	assert "untracked.py" not in content
 	assert "etc/passwd" not in content
 	assert "do-not-read" not in content
+
+
+def test_pack_cap_exceeded_file_is_omitted_not_included(tmp_path):
+	(tmp_path / "a.py").write_text("# a\n")
+	(tmp_path / "b.py").write_text("# b\n" * 1000)
+	candidates = {"tier0": ["a.py", "b.py"], "tier1": [], "candidates": []}
+	cand_path = tmp_path / "candidates.json"
+	cand_path.write_text(json.dumps(candidates))
+	out_path = tmp_path / "repo-context.md"
+	prc.cmd_pack(
+		_ns(
+			git_dir=str(tmp_path),
+			candidates=str(cand_path),
+			ranked=None,
+			output=str(out_path),
+			repo_cap=100,
+			file_cap=16_000,
+		)
+	)
+	content = out_path.read_text()
+	assert "## a.py" in content
+	assert "## b.py" not in content
+	assert "Omitted files: 1" in content
+	assert "- b.py" in content
+
+
+def test_prepare_handles_renamed_files(tmp_path, monkeypatch):
+	(tmp_path / "new.py").write_text("# new\n")
+
+	def mock_git(git_dir, *args):
+		if args == ("ls-files",):
+			return "new.py\n"
+		if args[0] == "diff" and args[1] == "--name-status":
+			return "R100\told.py\tnew.py\n"
+		return ""
+
+	monkeypatch.setattr(prc, "_git", mock_git)
+	out_path = tmp_path / "candidates.json"
+	prc.cmd_prepare(_ns(git_dir=str(tmp_path), base_ref="main", output=str(out_path)))
+	data = json.loads(out_path.read_text())
+	assert "new.py" in data["tier0"]
+	assert "old.py" not in data["tier0"]
+
+
+def test_parse_ranked_paths_ignores_brackets_in_prose():
+	text = '[note] Sure, here it is: ["a.py", "b.py"] [end]'
+	assert prc.parse_ranked_paths(text) == ["a.py", "b.py"]
+
+
+def test_tier1_never_exceeds_cap(tmp_path, monkeypatch):
+	(tmp_path / "mod.py").write_text("".join(f"def symbol{i}(): pass\n" for i in range(25)))
+	all_files = ["mod.py", *(f"c{i}.py" for i in range(30))]
+	for name in all_files[1:]:
+		(tmp_path / name).write_text("# c\n")
+
+	def mock_git(git_dir, *args):
+		if args[0] == "grep":
+			return "\n".join(all_files[1:])
+		return ""
+
+	monkeypatch.setattr(prc, "_git", mock_git)
+	out_path = tmp_path / "candidates.json"
+	prc.cmd_prepare(_ns(git_dir=str(tmp_path), base_ref="main", output=str(out_path)))
+	data = json.loads(out_path.read_text())
+	assert len(data["tier1"]) <= prc.TIER1_CAP
+
+
+def test_prepare_adds_candidate_summaries(tmp_path, monkeypatch):
+	(tmp_path / "mod.py").write_text('"""Module doc."""\n\ndef build_plan_menu(): pass\n')
+	(tmp_path / "config.yml").write_text("# Config heading\nkey: value\n")
+	all_files = ["mod.py", "config.yml"]
+
+	def mock_git(git_dir, *args):
+		if args == ("ls-files",):
+			return "\n".join(all_files) + "\n"
+		if args[0] == "diff":
+			return "M\tmod.py\n"
+		return ""
+
+	monkeypatch.setattr(prc, "_git", mock_git)
+	out_path = tmp_path / "candidates.json"
+	prc.cmd_prepare(_ns(git_dir=str(tmp_path), base_ref="main", output=str(out_path)))
+	data = json.loads(out_path.read_text())
+	summaries = {item["path"]: item["summary"] for item in data["candidates"]}
+	assert "Module doc." in summaries["mod.py"]
+	assert "build_plan_menu" in summaries["mod.py"]
+	assert "Config heading" in summaries["config.yml"]

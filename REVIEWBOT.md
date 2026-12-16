@@ -13,6 +13,20 @@ the push. Use the PR diff and any repository context provided by the workflow
 files). Do not attempt tool calls or run commands. This file collects the
 review lessons from past PRs.
 
+## Review input
+
+A stdlib Python runner makes one tool-less review call; there are no tools,
+commands or follow-up stage. The prompt always carries a one-line CI status:
+`passed` means the other workflows on the head SHA succeeded, while `failed`,
+`running` and `unavailable` do not. Treat `running` and `unavailable` as "do NOT
+assume tests passed"; failed CI output is capped and redacted, and absent output
+is not proof of success.
+
+The diff stat immediately above the diff lists every file this PR changes even
+when the diff is truncated. The repository-context manifest separates full,
+truncated, skipped-large and omitted files. Anything that needs a truncated or
+omitted file is unverified: do not assume its contents.
+
 Skip what tooling already enforces (ruff formatting and lint, `tach`,
 `detect-secrets`). Judge changed lines in the context of the whole file. Prioritize
 design and correctness, then security and performance, then readability and tests.
@@ -204,8 +218,9 @@ design and correctness, then security and performance, then readability and test
 
 ## Output
 
-* Return the review directly as plain Markdown in your response; the workflow
-  writes it to the review file outside the repository checkout.
+* Return the review directly as plain Markdown in your response; the runner
+  writes it verbatim to the review file outside the repository checkout and
+  appends its own spend and reasoning-token footer. Do not write that footer.
 
 * Rank every finding by severity: blocker, major, minor or nit. Report only
   findings you can defend from the diff or the checked-out code, each giving

@@ -11,6 +11,7 @@ Three subcommands:
 """
 
 import argparse
+import ast
 import glob as globmod
 import json
 import os
@@ -49,6 +50,11 @@ BINARY_EXT = {
 	".pdf",
 }
 LARGE_SKIP = 200_000
+TIER1_CAP = 15
+_GENERIC_NAMES = {"main", "run", "get", "set", "init", "test", "setup"}
+_NOISY_EXT = {".pt", ".csv", ".xml", ".log", ".tmp"}
+_NOISY_PREFIXES = ("node_modules/", ".git/")
+_SECRET_LINE = re.compile(r"(?:sk-|gh[pousr]_|github_pat_|(?:KEY|TOKEN|SECRET|PASSWORD)\s*=)", re.I)
 _IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([\w.]+)", re.MULTILINE)
 _TOPDEF_RE = re.compile(r"^(?:def|class)\s+(\w+)", re.MULTILINE)
 
@@ -71,12 +77,18 @@ def _git(git_dir: str, *args: str) -> str:
 
 def _changed_files(git_dir: str, base_ref: str) -> tuple[list[str], list[str]]:
 	"""Return (added_or_modified, deleted) file lists from the PR diff."""
-	out = _git(git_dir, "diff", "--name-status", f"origin/{base_ref}...HEAD")
+	out = _git(git_dir, "diff", "--name-status", "--no-renames", f"origin/{base_ref}...HEAD")
 	added, deleted = [], []
 	for line in out.strip().splitlines():
 		if not line.strip():
 			continue
-		status, _, path = line.partition("\t")
+		parts = line.split("\t")
+		status = parts[0]
+		if status[:1] in ("R", "C") and len(parts) >= 3:
+			deleted.append(parts[1])
+			path = parts[2]
+		else:
+			path = parts[-1]
 		if status.startswith("D"):
 			deleted.append(path)
 		elif not _is_binary(path):
@@ -113,11 +125,15 @@ def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
 	seen: set[str] = set()
 
 	def add(path: str) -> None:
+		if len(candidates) >= TIER1_CAP:
+			return
 		if path not in seen and path not in added and path in all_set:
 			seen.add(path)
 			candidates.append(path)
 
 	for path in added:
+		if len(candidates) >= TIER1_CAP:
+			break
 		if not path.endswith(".py"):
 			continue
 		full = os.path.join(git_dir, path)
@@ -136,8 +152,10 @@ def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
 		):
 			add(os.path.relpath(match, git_dir))
 		for m in _TOPDEF_RE.finditer(source):
+			if len(candidates) >= TIER1_CAP:
+				break
 			name = m.group(1)
-			if name.startswith("_"):
+			if name.startswith("_") or len(name) <= 3 or name in _GENERIC_NAMES:
 				continue
 			try:
 				hits = _git(git_dir, "grep", "-l", "-w", "--full-name", name)
@@ -146,10 +164,8 @@ def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
 			for hit in hits.strip().splitlines():
 				if hit and not _is_binary(hit):
 					add(hit)
-				if len(candidates) >= 15:
+				if len(candidates) >= TIER1_CAP:
 					break
-		if len(candidates) >= 15:
-			break
 	return candidates
 
 
@@ -168,18 +184,18 @@ def parse_ranked_paths(raw_text: str) -> list[str]:
 		if closing != -1:
 			text = text[:closing]
 		text = text.strip()
-	candidates = [text]
-	# Fallback for prose around the array: take the first [...] substring.
-	start, end = text.find("["), text.rfind("]")
-	if start != -1 and end > start:
-		candidates.append(text[start : end + 1])
-	for candidate in candidates:
+	decoder = json.JSONDecoder()
+	for index, char in enumerate(text):
+		if char != "[":
+			continue
 		try:
-			parsed = json.loads(candidate)
+			parsed, _ = decoder.raw_decode(text, index)
 		except (ValueError, TypeError):
 			continue
 		if isinstance(parsed, list):
-			return [item for item in parsed if isinstance(item, str)]
+			paths = [item for item in parsed if isinstance(item, str)]
+			if paths:
+				return paths
 	return []
 
 
@@ -216,6 +232,49 @@ def _validated_path(
 	return full
 
 
+def _is_noisy(path: str) -> bool:
+	"""True for generated/data paths that should not be ranker candidates."""
+	return path.startswith(_NOISY_PREFIXES) or os.path.splitext(path)[1].lower() in _NOISY_EXT
+
+
+def _candidate_summary(git_dir: str, path: str) -> str:
+	"""Return a compact, best-effort hint about a candidate file's contents."""
+	full = os.path.join(git_dir, path)
+	try:
+		with open(full, encoding="utf-8", errors="replace") as fh:
+			source = fh.read()
+	except OSError:
+		return ""
+	parts: list[str] = []
+	if path.endswith(".py"):
+		try:
+			tree = ast.parse(source)
+			docstring = ast.get_docstring(tree) or ""
+			if docstring:
+				parts.append(docstring.strip().splitlines()[0][:80])
+			names = [
+				node.name
+				for node in tree.body
+				if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+				and not node.name.startswith("_")
+			][:6]
+			if names:
+				parts.append("defs: " + ", ".join(names))
+		except (SyntaxError, ValueError):
+			names = re.findall(r"^(?:def|class)\s+(\w+)", source, re.MULTILINE)[:6]
+			if names:
+				parts.append("defs: " + ", ".join(names))
+	else:
+		for line in source.splitlines():
+			text = line.strip()
+			if not text or len(text) > 120 or _SECRET_LINE.search(text):
+				continue
+			if text.startswith(("#", "//", "<!--")):
+				parts.append(text.lstrip("#/ <!->").strip()[:120])
+				break
+	return " - ".join(parts)[:120]
+
+
 def cmd_prepare(args: argparse.Namespace) -> None:
 	"""Identify Tier 0 and Tier 1 files; write candidates JSON."""
 	git_dir = args.git_dir
@@ -239,8 +298,11 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 		full = os.path.join(git_dir, f)
 		size = os.path.getsize(full) if os.path.isfile(full) else 0
 		tier = 0 if f in t0 else (1 if f in t1 else None)
-		if tier is not None or size <= LARGE_SKIP:
-			candidates.append({"path": f, "size": size, "tier": tier})
+		if tier is None and (_is_noisy(f) or size > LARGE_SKIP):
+			continue
+		candidates.append(
+			{"path": f, "size": size, "tier": tier, "summary": _candidate_summary(git_dir, f)}
+		)
 	result = {"tier0": t0_list, "tier1": t1_list, "candidates": candidates}
 	with open(args.output, "w") as fh:
 		json.dump(result, fh, indent=2)
@@ -276,6 +338,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
 	included_full: list[str] = []
 	included_truncated: list[dict] = []
 	skipped_large: list[str] = []
+	omitted: list[str] = []
 	rejected = 0
 	total = 0
 	body_parts: list[str] = []
@@ -293,7 +356,8 @@ def cmd_pack(args: argparse.Namespace) -> None:
 			continue
 		with open(full, encoding="utf-8", errors="replace") as fh:
 			content = fh.read()
-		if len(content.encode("utf-8")) > file_cap:
+		truncated = len(content.encode("utf-8")) > file_cap
+		if truncated:
 			byte_count = 0
 			kept: list[str] = []
 			for line in content.splitlines(keepends=True):
@@ -304,21 +368,29 @@ def cmd_pack(args: argparse.Namespace) -> None:
 				byte_count += line_bytes
 			content = "".join(kept)
 			content += f"\n[... truncated: showing first {byte_count} of {size} bytes ...]\n"
-			included_truncated.append({"path": path, "bytes": byte_count})
-		else:
-			included_full.append(path)
 		block = f"\n\n---\n## {path}\n\n```\n{content}\n```\n"
 		block_bytes = len(block.encode("utf-8"))
 		if total + block_bytes > repo_cap:
-			break
+			omitted.append(path)
+			continue
+		if truncated:
+			included_truncated.append({"path": path, "bytes": byte_count})
+		else:
+			included_full.append(path)
 		body_parts.append(block)
 		total += block_bytes
 
 	if rejected:
 		print(f"pack: rejected {rejected} unsafe or untracked paths", file=sys.stderr)
-	remaining = (
-		len(ordered) - len(included_full) - len(included_truncated) - len(skipped_large) - rejected
+	unaccounted = (
+		len(ordered)
+		- len(included_full)
+		- len(included_truncated)
+		- len(skipped_large)
+		- rejected
+		- len(omitted)
 	)
+	omitted_count = len(omitted) + unaccounted
 
 	manifest = ["# Repository context manifest\n"]
 	manifest.append(f"Total packed: {total} bytes (cap {repo_cap})\n")
@@ -333,7 +405,9 @@ def cmd_pack(args: argparse.Namespace) -> None:
 		manifest.append(f"\n## Skipped large files ({len(skipped_large)})\n")
 		for f in skipped_large:
 			manifest.append(f"- {f}\n")
-	manifest.append(f"\n## Omitted files: {remaining}\n")
+	manifest.append(f"\n## Omitted files: {omitted_count}\n")
+	for f in omitted:
+		manifest.append(f"- {f}\n")
 
 	with open(args.output, "w") as fh:
 		fh.write("".join(manifest))
@@ -342,7 +416,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
 	print(
 		f"pack: {len(included_full)} full, "
 		f"{len(included_truncated)} truncated, "
-		f"{remaining} omitted, {total} bytes"
+		f"{omitted_count} omitted, {total} bytes"
 	)
 
 
