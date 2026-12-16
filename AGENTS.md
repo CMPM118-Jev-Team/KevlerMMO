@@ -5,6 +5,28 @@ Claude, Cursor, Copilot, Codex, opencode and Zed read this file directly.
 Other agents are redirected to it by `CLAUDE.md`, `GEMINI.md`,
 `.github/copilot-instructions.md` and `.cursor/rules/agents.mdc`.
 
+## Start here
+
+Read these before exploring; they exist so you do not re-derive them.
+
+- `docs/NOTES.md` — environment, known traps and work in flight. It is loaded
+  into every session automatically, so keep it to one page.
+- `docs/ARCHITECTURE.md` — the module map and the "where do I put this" table.
+- Then the one module the task names.
+
+Do not open a session with `ls`, `find`, `tree` or `cat README.md`; that README
+belongs to upstream Neural MMO, not this project. Do not read `.venv/`, `runs/`
+or nmmo internals unless the task is about them. For anything broader than one
+module, delegate the exploration to a sub-agent when your tool has one, and keep
+its summary rather than its trace.
+
+When you learn something durable — a trap, a working command, a constraint —
+append one dated line to `docs/NOTES.md` in the same change. That write-back is
+what makes the next session cheap.
+
+`./mmo orient` prints the live state in one call: branch, dirty files, recent
+commits, newest run artifacts and the work in flight.
+
 ## First run
 
 A fresh clone is not ready until this passes:
@@ -13,8 +35,12 @@ A fresh clone is not ready until this passes:
 python scripts/dev_setup.py
 ```
 
-It creates the venv, installs dev dependencies, installs the pre-commit and
-pre-push hooks, generates the skill redirects, and runs `check.py --fast`.
+It creates the venv, installs dev dependencies, points git at the checked-in
+hooks (`.githooks/`), generates the skill redirects, and runs `check.py --fast`.
+The commit and push hooks find the venv when they run, so `git commit` and
+`git push` need no activation, no wrapper and no exported paths. Do not run
+`pre-commit install`: it bakes an absolute interpreter path into `.git/hooks`,
+which is exactly the breakage `core.hooksPath` avoids.
 Do not start work before it succeeds. Re-run it after changing `AGENTS.md`,
 skills, hooks or dependencies. `python scripts/dev_setup.py --check` is the
 non-mutating version used in CI.
@@ -115,7 +141,7 @@ state the trade-off, and recommend one. State your assumptions in the plan.
 
 ## Definition of done
 
-- `python scripts/check.py --full` passes.
+- `./mmo check_full` passes.
 - The change is covered by a fast test, or the gap is explained in the PR brief.
 - The approved plan is implemented with no scope drift.
 - The PR brief is filled in: what and why, how verified, what is uncertain,
@@ -125,17 +151,26 @@ state the trade-off, and recommend one. State your assumptions in the plan.
 
 ## Commands
 
+`./mmo` is the entry point for every task. It starts the project venv, so
+nobody types `.venv/bin/python` or remembers which script holds a task.
+`./mmo --list` prints this table; any `.py` path or `.venv/bin` tool also works.
+On Windows, run `.\mmo.cmd` from cmd or PowerShell, or `./mmo` from Git Bash;
+the tasks, arguments and exit codes are identical.
+
 ```
-python scripts/dev_setup.py            # one-time setup; --check for CI
-python scripts/dev_setup.py --agent    # verify/repair setup, restate rules
-python scripts/diff_budget.py          # reviewability gate (--staged at commit)
-python scripts/check.py --fast         # commit-time checks
-python scripts/check.py --full         # push-time checks
-python scripts/check.py --fix          # apply ruff fixes
-python scripts/sync_skills.py          # regenerate redirects; --check for CI
-python -m pytest tests/fast -q         # fast tests only
-python -m pytest tests/slow -q -m slow # model/GPU tests, manual
-.venv/bin/tach show --web              # dependency graph
+./mmo setup                    # one-time setup
+./mmo setup --agent            # verify/repair setup, restate rules
+./mmo setup_check              # non-mutating setup check (CI)
+./mmo check                    # commit-time checks (check.py --fast)
+./mmo check_full               # push-time checks
+./mmo fix                      # apply ruff fixes
+./mmo fast_tests               # fast tests only
+./mmo slow_tests               # model/GPU tests, manual
+./mmo budget                   # reviewability gate (--staged at commit)
+./mmo skills                   # regenerate redirects; --check for CI
+./mmo orient                   # live state + work in flight
+./mmo scripts/play_systemone.py --agents 8 --ticks 100
+./mmo tach show --web          # dependency graph
 ```
 
 ## Architecture map

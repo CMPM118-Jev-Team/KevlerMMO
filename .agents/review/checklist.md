@@ -9,6 +9,8 @@ reviewer in Phase 2. Do not duplicate ruff, tach or pytest findings.
 - Any drive-by changes, unrelated formatting, new dependencies, or config
   changes that were not approved?
 - Is the diff small enough to understand? If not, say so.
+- Does a durable new fact — a trap, a working command, a constraint — have a
+  dated line in `docs/NOTES.md`?
 
 ## Correctness
 
