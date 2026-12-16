@@ -66,7 +66,8 @@ def test_attack_options_respect_the_mask():
 
 
 def test_sell_price_id_is_gold():
-	assert ids(options_from_masks(masks()), "Sell") == ["sell:0:10", "sell:0:50", "sell:0:99"]
+	prices = (1, 2, 3, 4, 5, 8, 10, 12, 20, 35, 60, 99)
+	assert ids(options_from_masks(masks()), "Sell") == [f"sell:0:{gold}" for gold in prices]
 
 
 def test_a_mask_without_prices_yields_no_price_options():
@@ -95,15 +96,14 @@ def test_identical_items_and_listings_are_offered_once():
 		),
 		item_kinds={0: ration, 1: ration, 2: ration, 3: ration, 4: spear},
 		listing_kinds={0: (16, 1, 5), 1: (16, 1, 5), 2: (16, 1, 6)},
+		sell_prices=(9, 49),
 	)
 
 	assert ids(got, "Sell") == [
 		"sell:0:10",
 		"sell:0:50",
-		"sell:0:99",
 		"sell:4:10",
 		"sell:4:50",
-		"sell:4:99",
 	]
 	assert ids(got, "Destroy") == ["destroy:1", "destroy:4"]  # slot 0 is not legal, so slot 1
 	assert ids(got, "Buy") == ["buy:0", "buy:2"]  # same ration, different price stays

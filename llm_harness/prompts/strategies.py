@@ -67,6 +67,8 @@ class PromptStrategy:
 		context = facts_from_snapshot(snapshot, entity_limit=entity_limit)
 		for enricher in self.enrichers:
 			enricher.enrich(context, snapshot)
+		if kind == "plan":
+			context.facts.pop("legal", None)  # the plan question already lists every option
 		state = self.state_renderer.render(context)
 		if trigger is not None:
 			state["plan"] = {"asked_because": trigger, "current": current_plan_desc}

@@ -18,7 +18,8 @@ from llm_harness.perception import DIRECTIONS, STYLES, Option
 STAY = {"Move": {"Direction": 4}}
 
 # Price indices are 0-based and map to gold = index + 1.
-DEFAULT_SELL_PRICES = (9, 49, 98)  # 10g, 50g, 99g
+# Mostly low prices: agents start with 1 gold.
+DEFAULT_SELL_PRICES = tuple(gold - 1 for gold in (1, 2, 3, 4, 5, 8, 10, 12, 20, 35, 60, 99))
 DEFAULT_GIVE_GOLD_PRICES = (0,)  # 1g
 
 # Heads in the order the prompt and the questions list them.
