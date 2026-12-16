@@ -1,4 +1,4 @@
-# REVIEW BOT: two-stage BayLeaf review on pull requests.
+# REVIEW BOT: single-pass, max-reasoning BayLeaf review on pull requests.
 # Setup: save app tokens (sk-bayleaf-grant-...) with inference.chat and
 # usage.read as repository secrets. The primary key is BAYLEAF_API_KEY; up
 # to five teammate keys are BAYLEAF_API_KEY_1 through BAYLEAF_API_KEY_5.
@@ -9,8 +9,10 @@
 # Runs on open, reopen, ready-for-review and every push (synchronize). The
 # concurrency group cancels an in-flight review when a newer push arrives, so
 # only the latest head is billed to completion.
-# Stage 2 has no tools: it resumes Stage 1's session and sees only the packed
-# repository files, PR description and redacted CI logs given in its prompt.
+# The review is one tool-less turn: it resumes no session and sees only the
+# prompt assembled below - review rules, PR description, capped failed CI logs,
+# the exact PR diff and packed surrounding repository context. There is no
+# cross-turn cache dependency to miss.
 name: Review bot
 
 on:
@@ -25,18 +27,16 @@ concurrency:
 
 env:
   BAYLEAF_USAGE_URL: https://api.bayleaf.dev/usage
-  # Stage 1 gets enough diff for a 400-line PR. Larger diffs are cut and the
-  # model is told, so it never claims to have reviewed files after the cut.
-  DIFF_CAP_BYTES: "60000"
-  # Cap CI logs so verbose pytest tracebacks don't blow up Stage 2's budget.
+  # Enough diff for a large PR; larger diffs are cut and the model is told,
+  # so it never claims to have reviewed files after the cut.
+  DIFF_CAP_BYTES: "150000"
+  # Cap CI logs so verbose pytest tracebacks don't blow up the review budget.
   CI_LOG_CAP_BYTES: "15000"
-  # Byte budgets for the packed repository context fed to Stage 2.
-  REPO_CONTEXT_CAP_BYTES: "100000"
-  FILE_CAP_BYTES: "16000"
-  # No flash guard: if even flash cannot run, take the gamble and post the
-  # partial review rather than skipping the bot entirely.
-  STAGE1_PRO_MIN_USD: "0.05"
-  STAGE2_PRO_MIN_USD: "0.25"
+  # Byte budgets for the packed repository context fed to the review turn.
+  REPO_CONTEXT_CAP_BYTES: "350000"
+  FILE_CAP_BYTES: "40000"
+  # Only use the pro/xhigh review when the selected key can afford it.
+  REVIEW_PRO_MIN_USD: "0.25"
   PRO_MODELS: "pro"
   FLASH_MODELS: "flash"
   OPENCODE_DISABLE_FREE_MODELS: "1"
@@ -50,11 +50,11 @@ env:
           "models": {
             "pro": {
               "modelID": "openrouter:deepseek/deepseek-v4-pro",
-              "compatibility": { "supportsPromptCacheKey": true }
+              "settings": { "reasoningEffort": "xhigh" }
             },
             "flash": {
               "modelID": "openrouter:deepseek/deepseek-v4.1-flash",
-              "compatibility": { "supportsPromptCacheKey": true }
+              "settings": { "reasoningEffort": "low" }
             }
           }
         }
@@ -88,7 +88,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Preflight app token, key selection, allowance helpers and instructions
+      - name: Preflight app tokens, key selection, allowance helpers and instructions
         id: preflight
         env:
           REVIEW_DIR: ${{ runner.temp }}/review
@@ -101,6 +101,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$REVIEW_DIR"
+          # Share the review directory with the remaining steps; no key is
+          # ever written to disk or to the workspace.
+          printf 'REVIEW_DIR=%s\n' "$REVIEW_DIR" >> "$GITHUB_ENV"
           notice() {
             printf '%s\n' "$1" > "$REVIEW_DIR/review.md"
             echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -136,9 +139,8 @@ jobs:
           echo "::add-mask::$BEST_KEY"
           printf 'BAYLEAF_API_KEY=%s\n' "$BEST_KEY" >> "$GITHUB_ENV"
           printf 'BAYLEAF_KEY_LABEL=%s\n' "$BEST_NAME" >> "$GITHUB_ENV"
-          # Shared deny-all opencode workdir for both stages. Using the same
-          # workdir and tool config keeps the prompt prefix byte-identical
-          # from token 0 so provider KV cache hits on the Stage 2 turn.
+          # Empty, deny-all opencode workdir. With no tools, skills or MCP,
+          # the single review turn can only read the prompt on stdin.
           mkdir -p "$RUNNER_TEMP/opencode-work"
           cat > "$RUNNER_TEMP/opencode-work/opencode.jsonc" <<'CFG'
           {
@@ -170,7 +172,7 @@ jobs:
         if: steps.preflight.outputs.ready == 'true'
         timeout-minutes: 10
         # Fail-open on gh errors: an empty PR body or CI log is better than
-        # skipping Stage 2, and each gap is visible in the step log.
+        # skipping the review, and each gap is visible in the step log.
         env:
           REVIEW_DIR: ${{ runner.temp }}/review
           GH_TOKEN: ${{ github.token }}
@@ -178,7 +180,7 @@ jobs:
           set -euo pipefail
           . "$RUNNER_TEMP/review-lib.sh"
           gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md" \
-            || echo "gh pr view failed; stage 2 runs without the PR description" >&2
+            || echo "gh pr view failed; the review runs without the PR description" >&2
           : > "$REVIEW_DIR/ci-output.txt"
           run_ids=$(gh run list --commit "$CI_SHA" --json databaseId,workflowName \
             --jq '.[] | select(.workflowName != "Review bot") | .databaseId') \
@@ -202,79 +204,6 @@ jobs:
             fi
           fi
 
-      - name: Stage 1 - diff-only review
-        if: steps.preflight.outputs.ready == 'true'
-        shell: bash
-        env:
-          REVIEW_DIR: ${{ runner.temp }}/review
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          . "$RUNNER_TEMP/review-lib.sh"
-
-          gh pr diff "$PR" --repo "$GH_REPO" > "$RUNNER_TEMP/pr.diff"
-          diff_chars=$(wc -c < "$RUNNER_TEMP/pr.diff" | tr -d '[:space:]')
-          head -c "$DIFF_CAP_BYTES" -- "$RUNNER_TEMP/pr.diff" | iconv -c -f UTF-8 -t UTF-8 > "$RUNNER_TEMP/prompt.diff"
-          if [ "$diff_chars" -gt "$DIFF_CAP_BYTES" ]; then
-            trunc_note="[Diff truncated by the workflow: showing the first $DIFF_CAP_BYTES"
-            trunc_note="$trunc_note of $diff_chars bytes. Files after the cut were not reviewed.]"
-            printf '\n\n%s\n' "$trunc_note" >> "$RUNNER_TEMP/prompt.diff"
-          fi
-
-          {
-            cat <<EOF
-          You are stage 1 of the review bot. You receive only the PR diff below,
-          capped at ${DIFF_CAP_BYTES} bytes, with all tools disabled and no
-          repository checkout. Apply the rules below strictly to what the diff
-          itself shows, and mark anything that requires surrounding repository
-          context as unverified. If the diff was cut off, the end of it says so;
-          do not claim to have reviewed files after the cut. Assume all tests,
-          linters, and check scripts ran and passed before this PR. Return the
-          review directly as plain Markdown in your response; do not attempt any
-          tool calls.
-
-          EOF
-            cat "$REVIEW_DIR/reviewbot.md"
-            printf '\n\n## Pull request diff\n\n```diff\n'
-            cat "$RUNNER_TEMP/prompt.diff"
-            printf '\n```\n'
-          } > "$RUNNER_TEMP/stage1-prompt.md"
-
-          status=0
-          completed=false
-          for alias in $(choose "$STAGE1_PRO_MIN_USD"); do
-            (
-              cd "$RUNNER_TEMP/opencode-work"
-              timeout --kill-after=10 300 opencode run --standalone \
-                --model "bayleaf/$alias" --format json \
-                < "$RUNNER_TEMP/stage1-prompt.md"
-            ) | tee "$RUNNER_TEMP/stage1-events.jsonl" || status=$?
-            ended=$(jq -rs '[.[] | select(.type == "step_finish")] | last.part.reason // ""' "$RUNNER_TEMP/stage1-events.jsonl" 2>/dev/null || true)
-            # Check for 403 / provider.auth before wasting a flash call on a
-            # key that hit the daily safety ceiling.
-            if grep -q '"403"\|provider\.auth' "$RUNNER_TEMP/stage1-events.jsonl" 2>/dev/null; then
-              echo "Stage 1: $alias hit 403 provider.auth (daily safety ceiling); stopping" >&2
-              break
-            fi
-            review=$(jq -rs '[.[] | select(.type == "text") | .part.text // ""] | join("")' "$RUNNER_TEMP/stage1-events.jsonl" 2>/dev/null || true)
-            if [ "$status" -eq 0 ] && [ "$ended" = stop ] && [ -n "$(printf '%s' "$review" | tr -d '[:space:]')" ]; then
-              printf '%s\n' "$review" > "$REVIEW_DIR/review.md"
-              echo "Stage 1 review written with bayleaf/$alias"
-              completed=true
-              # Capture session ID and model for Stage 2 resumption.
-              session_id=$(jq -rs '[.[] | select(.sessionID != null) | .sessionID] | first // ""' "$RUNNER_TEMP/stage1-events.jsonl" 2>/dev/null || true)
-              printf 'STAGE1_SESSION_ID=%s\n' "$session_id" >> "$GITHUB_ENV"
-              printf 'STAGE1_MODEL=%s\n' "$alias" >> "$GITHUB_ENV"
-              break
-            fi
-            echo "Stage 1 model $alias failed (exit $status, ended ${ended:-unknown}); trying next" >&2
-            status=0
-          done
-
-          if [ "$completed" != true ]; then
-            printf '%s\n' '## Diff review' 'A diff-only review could not be produced; the deeper review below will update this file.' > "$REVIEW_DIR/review.md"
-          fi
-
       - name: Pack repository context
         if: steps.preflight.outputs.ready == 'true'
         shell: bash
@@ -285,13 +214,29 @@ jobs:
           set -euo pipefail
           . "$RUNNER_TEMP/review-lib.sh"
 
-          # Deterministic Tier 0 + Tier 1 candidates (0 API cost).
-          python3 "$GITHUB_WORKSPACE/scripts/pack_review_context.py" prepare \
+          # 1. PR diff, capped and sanitized to valid UTF-8.
+          if ! gh pr diff "$PR" --repo "$GH_REPO" > "$RUNNER_TEMP/pr.diff"; then
+            echo "gh pr diff failed; reviewing with an empty diff" >&2
+            : > "$RUNNER_TEMP/pr.diff"
+          fi
+          diff_chars=$(wc -c < "$RUNNER_TEMP/pr.diff" | tr -d '[:space:]')
+          head -c "$DIFF_CAP_BYTES" -- "$RUNNER_TEMP/pr.diff" | iconv -c -f UTF-8 -t UTF-8 > "$RUNNER_TEMP/prompt.diff"
+          if [ "$diff_chars" -gt "$DIFF_CAP_BYTES" ]; then
+            trunc_note="[Diff truncated by the workflow: showing the first $DIFF_CAP_BYTES"
+            trunc_note="$trunc_note of $diff_chars bytes. Files after the cut were not reviewed.]"
+            printf '\n\n%s\n' "$trunc_note" >> "$RUNNER_TEMP/prompt.diff"
+          fi
+
+          # 2. Deterministic Tier 0 + Tier 1 candidates (0 API cost), fail-open.
+          if ! python3 "$GITHUB_WORKSPACE/scripts/pack_review_context.py" prepare \
             --git-dir "$GITHUB_WORKSPACE" \
             --base-ref "$BASE_REF" \
-            --output "$RUNNER_TEMP/candidates.json"
+            --output "$RUNNER_TEMP/candidates.json"; then
+            echo "prepare failed; continuing with empty candidates" >&2
+            printf '{"tier0":[],"tier1":[],"candidates":[]}\n' > "$RUNNER_TEMP/candidates.json"
+          fi
 
-          # Flash ranker: single tool-less turn, fail-open.
+          # 3. Flash ranker: single tool-less turn, fail-open.
           diff_stat=$(git -C "$GITHUB_WORKSPACE" diff --stat "origin/$BASE_REF...HEAD" 2>/dev/null || true)
           pr_body=$(cat "$REVIEW_DIR/pr-body.md" 2>/dev/null || true)
           {
@@ -300,7 +245,7 @@ jobs:
             printf '## Diff stat\n\n```\n%s\n```\n\n' "$diff_stat"
             printf '## Candidate files\n\n'
             jq -r '.candidates[] | "- \(.path) (\(.size) bytes, tier \(.tier // "unranked"))"' \
-              "$RUNNER_TEMP/candidates.json"
+              "$RUNNER_TEMP/candidates.json" || true
             printf '\n\nReturn ONLY a JSON array of file paths, ordered from most to least important for reviewing this PR. Select strictly from the candidate list.\n'
           } > "$RUNNER_TEMP/flash-prompt.md"
 
@@ -313,24 +258,34 @@ jobs:
           ) | tee "$RUNNER_TEMP/flash-events.jsonl" || flash_status=$?
           flash_ended=$(jq -rs '[.[] | select(.type == "step_finish")] | last.part.reason // ""' "$RUNNER_TEMP/flash-events.jsonl" 2>/dev/null || true)
           flash_text=$(jq -rs '[.[] | select(.type == "text") | .part.text // ""] | join("")' "$RUNNER_TEMP/flash-events.jsonl" 2>/dev/null || true)
-
-          if [ "$flash_status" -eq 0 ] && [ "$flash_ended" = stop ] && echo "$flash_text" | jq -e 'type == "array"' >/dev/null 2>&1; then
-            echo "$flash_text" | jq -r '.[]' > "$RUNNER_TEMP/ranked.txt"
+          if [ "$flash_status" -eq 0 ] && [ "$flash_ended" = stop ]; then
+            # parse-rank tolerates fenced JSON and brief surrounding prose.
+            printf '%s' "$flash_text" \
+              | python3 "$GITHUB_WORKSPACE/scripts/pack_review_context.py" parse-rank \
+              > "$RUNNER_TEMP/ranked.txt" 2>/dev/null || true
           else
-            echo "Flash ranker failed or returned invalid JSON; using Tier 0 + Tier 1 fallback" >&2
-            jq -r '.tier0 + .tier1 | .[]' "$RUNNER_TEMP/candidates.json" > "$RUNNER_TEMP/ranked.txt" || true
+            echo "Flash ranker failed or timed out; using Tier 0 + Tier 1 fallback" >&2
+            : > "$RUNNER_TEMP/ranked.txt"
+          fi
+          if [ ! -s "$RUNNER_TEMP/ranked.txt" ]; then
+            jq -r '.tier0 + .tier1 | .[]' "$RUNNER_TEMP/candidates.json" \
+              > "$RUNNER_TEMP/ranked.txt" 2>/dev/null || true
           fi
 
-          # Pack files into repo-context.md (bounded, fail-open).
-          python3 "$GITHUB_WORKSPACE/scripts/pack_review_context.py" pack \
+          # 4. Pack files into repo-context.md (bounded, fail-open).
+          if ! python3 "$GITHUB_WORKSPACE/scripts/pack_review_context.py" pack \
             --git-dir "$GITHUB_WORKSPACE" \
             --candidates "$RUNNER_TEMP/candidates.json" \
             --ranked "$RUNNER_TEMP/ranked.txt" \
             --output "$RUNNER_TEMP/repo-context.md" \
             --repo-cap "$REPO_CONTEXT_CAP_BYTES" \
-            --file-cap "$FILE_CAP_BYTES"
+            --file-cap "$FILE_CAP_BYTES"; then
+            echo "pack failed; falling back to the PR diff only" >&2
+            printf '# Repository context\n\nContext packing failed. The review proceeds with the PR diff only.\n' \
+              > "$RUNNER_TEMP/repo-context.md"
+          fi
 
-      - name: Stage 2 - context-aware follow-up review
+      - name: Review pull request
         if: steps.preflight.outputs.ready == 'true'
         shell: bash
         env:
@@ -340,87 +295,104 @@ jobs:
           set -euo pipefail
           . "$RUNNER_TEMP/review-lib.sh"
 
+          # Clear section boundaries: the diff is exactly what this PR changed;
+          # repository files are surrounding reference only.
           {
-            cat <<EOF
-          Your Stage 1 diff-only review is already in our conversation above. Do
-          not redo or repeat work that Stage 1 already got right. Use the
-          repository files, PR description, and CI logs below to:
+            cat <<'PROMPT'
+          You are performing a single-pass, comprehensive, tool-less code review
+          of this pull request. Everything you need is in the prompt below: the
+          base-branch review rules, the PR description, capped failed-CI output,
+          the exact lines changed by this PR, and packed surrounding repository
+          context. Do not attempt any tool calls. Return the complete review
+          directly as plain Markdown.
 
-          - Verify or retract items marked unverified in Stage 1.
-          - Catch cross-file issues (architecture, tach.toml, shared helpers,
-            callers, tests, PR description accuracy) invisible from the diff.
+          Assume all repository setup, linters, formatting and module-boundary
+          checks (ruff, tach), and test suites ran and passed before this PR
+          unless the failed CI output below shows otherwise. Do not ask to run
+          commands and do not report skipped local checks.
 
-          Assume all setup, linters, boundary checks, and tests ran and passed
-          before this PR; do not ask to run commands or report unrun local
-          checks. Mark anything that requires a file not in the repository
-          context manifest as unverified; do not speculate. Return the
-          complete, updated final review as plain Markdown (replacing Stage 1's
-          draft) so the workflow writes it to review.md.
+          Mandatory self-disproof rule: before emitting any blocker or major
+          finding, actively try to disprove it. Verify the exact language, CLI
+          flag and library semantics (for example jq truthiness, where only
+          false and null are falsy; shell quoting rules; and Python edge cases),
+          trace the control flow, and check callers in the provided files. If
+          you cannot prove the defect from the code and the diff alone, downgrade
+          it to a minor question or drop it.
 
-          EOF
-            printf '\n## PR description\n\n'
+          The PR diff below is the exact set of lines changed by this PR. Full
+          files in the repository context are surrounding reference only: do not
+          treat untouched lines in them as introduced by this PR. Anything that
+          requires a file listed as omitted or truncated in the repository
+          context manifest must be marked as unverified, not speculated about.
+          PROMPT
+            printf '\n---\n\n## Base-branch review rules\n\n'
+            cat "$REVIEW_DIR/reviewbot.md"
+            printf '\n---\n\n## Pull request description\n\n'
             cat "$REVIEW_DIR/pr-body.md" 2>/dev/null || true
-            printf '\n\n## Failed CI logs\n\n```\n'
-            cat "$REVIEW_DIR/ci-output.txt" 2>/dev/null || true
-            printf '\n```\n\n## Repository context\n\n'
+            if [ -s "$REVIEW_DIR/ci-output.txt" ]; then
+              printf '\n---\n\n## Failed CI output\n\n'
+              cat "$REVIEW_DIR/ci-output.txt"
+            fi
+            printf '\n---\n\n## Pull request diff (lines changed by this PR)\n\n```diff\n'
+            cat "$RUNNER_TEMP/prompt.diff"
+            printf '\n```\n'
+            printf '\n---\n\n## Repository context (full and truncated files for reference)\n\n'
             cat "$RUNNER_TEMP/repo-context.md" 2>/dev/null || true
-          } > "$RUNNER_TEMP/stage2-prompt.md"
+          } > "$RUNNER_TEMP/review-prompt.md"
 
           status=0
           completed=false
-          if [ -n "${STAGE1_SESSION_ID:-}" ]; then
-            # Resume Stage 1's session on the same key/model for cache hits.
+          review_model="?"
+          for alias in $(choose "$REVIEW_PRO_MIN_USD"); do
             (
               cd "$RUNNER_TEMP/opencode-work"
-              timeout --kill-after=10 300 opencode run --standalone \
-                -s "$STAGE1_SESSION_ID" \
-                --model "bayleaf/${STAGE1_MODEL:-pro}" \
-                --format json \
-                < "$RUNNER_TEMP/stage2-prompt.md"
-            ) | tee "$RUNNER_TEMP/stage2-events.jsonl" || status=$?
-            ended=$(jq -rs '[.[] | select(.type == "step_finish")] | last.part.reason // ""' "$RUNNER_TEMP/stage2-events.jsonl" 2>/dev/null || true)
-            review=$(jq -rs '[.[] | select(.type == "text") | .part.text // ""] | join("")' "$RUNNER_TEMP/stage2-events.jsonl" 2>/dev/null || true)
+              timeout --kill-after=10 600 opencode run --standalone \
+                --model "bayleaf/$alias" --format json \
+                < "$RUNNER_TEMP/review-prompt.md"
+            ) | tee "$RUNNER_TEMP/review-events.jsonl" || status=$?
+            ended=$(jq -rs '[.[] | select(.type == "step_finish")] | last.part.reason // ""' "$RUNNER_TEMP/review-events.jsonl" 2>/dev/null || true)
+            # A 403 / provider.auth error means the key hit the daily safety
+            # ceiling. Stop immediately: retrying flash on the same key cannot help.
+            if grep -q '"403"\|provider\.auth' "$RUNNER_TEMP/review-events.jsonl" 2>/dev/null; then
+              echo "Review: $alias hit 403 provider.auth (daily safety ceiling); stopping" >&2
+              break
+            fi
+            review=$(jq -rs '[.[] | select(.type == "text") | .part.text // ""] | join("")' "$RUNNER_TEMP/review-events.jsonl" 2>/dev/null || true)
             if [ "$status" -eq 0 ] && [ "$ended" = stop ] && [ -n "$(printf '%s' "$review" | tr -d '[:space:]')" ]; then
               printf '%s\n' "$review" > "$REVIEW_DIR/review.md"
+              review_model="$alias"
               completed=true
+              break
             fi
-          else
-            # Fallback: fresh turn if Stage 1 did not capture a session.
-            for alias in $(choose "$STAGE2_PRO_MIN_USD"); do
-              (
-                cd "$RUNNER_TEMP/opencode-work"
-                timeout --kill-after=10 300 opencode run --standalone \
-                  --model "bayleaf/$alias" --format json \
-                  < "$RUNNER_TEMP/stage2-prompt.md"
-              ) | tee "$RUNNER_TEMP/stage2-events.jsonl" || status=$?
-              ended=$(jq -rs '[.[] | select(.type == "step_finish")] | last.part.reason // ""' "$RUNNER_TEMP/stage2-events.jsonl" 2>/dev/null || true)
-              review=$(jq -rs '[.[] | select(.type == "text") | .part.text // ""] | join("")' "$RUNNER_TEMP/stage2-events.jsonl" 2>/dev/null || true)
-              if [ "$status" -eq 0 ] && [ "$ended" = stop ] && [ -n "$(printf '%s' "$review" | tr -d '[:space:]')" ]; then
-                printf '%s\n' "$review" > "$REVIEW_DIR/review.md"
-                completed=true
-                break
-              fi
-              echo "Stage 2 model $alias failed (exit $status, ended ${ended:-unknown}); trying next" >&2
-              status=0
-            done
-          fi
+            echo "Review model $alias failed (exit $status, ended ${ended:-unknown}); trying next" >&2
+            status=0
+          done
 
           if [ "$completed" != true ]; then
-            printf '%s\n' '> **Incomplete review:** the deeper analysis stopped or ran out of allowance. Everything below this line is the review as it stood when it stopped.' | cat - "$REVIEW_DIR/review.md" > "$RUNNER_TEMP/partial.md"
-            mv "$RUNNER_TEMP/partial.md" "$REVIEW_DIR/review.md"
+            note='> **Incomplete review:** the single review turn stopped or ran out of allowance. There is no second stage to fall back to.'
+            if [ -s "$REVIEW_DIR/review.md" ]; then
+              printf '%s\n\n' "$note" | cat - "$REVIEW_DIR/review.md" > "$RUNNER_TEMP/partial.md"
+              mv "$RUNNER_TEMP/partial.md" "$REVIEW_DIR/review.md"
+            else
+              printf '%s\n' "$note" > "$REVIEW_DIR/review.md"
+            fi
+          else
+            # Single-turn + ranker spend and actual reasoning-token telemetry.
+            harness_ver=$(opencode --version 2>/dev/null || echo "opencode")
+            flash_cost=$(jq -rs '[.[] | select(.type == "step_finish").part] | map(.cost) | add // 0' "$RUNNER_TEMP/flash-events.jsonl" 2>/dev/null || echo 0)
+            review_cost=$(jq -rs '[.[] | select(.type == "step_finish").part] | map(.cost) | add // 0' "$RUNNER_TEMP/review-events.jsonl" 2>/dev/null || echo 0)
+            total_cost=$(python3 -c "print(round($flash_cost + $review_cost, 4))" 2>/dev/null || echo "?")
+            reasoning=$(jq -rs '[.[] | select(.type == "step_finish") | .part.tokens.reasoning] | map(select(. != null)) | add // 0' "$RUNNER_TEMP/review-events.jsonl" 2>/dev/null || echo 0)
+            reasoning_display=$(python3 -c "print(f'{int($reasoning):,}')" 2>/dev/null || printf '%s' "$reasoning")
+            case "$review_model" in
+              pro) model_tag="pro (xhigh)" ;;
+              flash) model_tag="flash (low)" ;;
+              *) model_tag="$review_model" ;;
+            esac
+            printf '\n\n---\n<sub>%s · %s · $%s API spend · %s reasoning tokens</sub>\n' \
+              "$harness_ver" "$model_tag" "$total_cost" "$reasoning_display" \
+              >> "$REVIEW_DIR/review.md" || true
           fi
-
-          # Combined spend + cache telemetry footer.
-          harness_ver=$(opencode --version 2>/dev/null || echo "opencode")
-          model_label="${STAGE1_MODEL:-?}"
-          stage1_cost=$(jq -rs '[.[] | select(.type == "step_finish").part] | map(.cost) | add // 0' "$RUNNER_TEMP/stage1-events.jsonl" 2>/dev/null || echo 0)
-          stage2_cost=$(jq -rs '[.[] | select(.type == "step_finish").part] | map(.cost) | add // 0' "$RUNNER_TEMP/stage2-events.jsonl" 2>/dev/null || echo 0)
-          flash_cost=$(jq -rs '[.[] | select(.type == "step_finish").part] | map(.cost) | add // 0' "$RUNNER_TEMP/flash-events.jsonl" 2>/dev/null || echo 0)
-          total_cost=$(python3 -c "print(round($stage1_cost + $stage2_cost + $flash_cost, 4))" 2>/dev/null || echo "?")
-          cached_tokens=$(jq -rs '[.[] | select(.type == "step_finish").part.tokens.cache] | map(.read) | add // 0' "$RUNNER_TEMP/stage2-events.jsonl" 2>/dev/null || echo 0)
-          printf '\n\n---\n<sub>%s · %s · 2 turns · $%s API spend · %s cached input tokens</sub>\n' \
-            "$harness_ver" "$model_label" "$total_cost" "$cached_tokens" \
-            >> "$REVIEW_DIR/review.md" || true
 
       - name: Ensure a review exists
         if: always()

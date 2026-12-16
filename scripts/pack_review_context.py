@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Pack repository context files for the review bot's Stage 2 turn.
+"""Pack repository context files for the review bot's single review turn.
 
-Two subcommands:
-  prepare - identify Tier 0 (always-pinned) and Tier 1 (deterministic
-            neighbor) files from a repo checkout; write candidates JSON.
-  pack    - deduplicate Tier 0, flash-ranked, and Tier 1 paths; truncate
-            oversized files; pack into repo-context.md within a byte budget.
+Three subcommands:
+  prepare    - identify Tier 0 (always-pinned) and Tier 1 (deterministic
+               neighbor) files from a repo checkout; write candidates JSON.
+  parse-rank - parse a flash ranker response (raw or fenced JSON) into paths.
+  pack       - deduplicate Tier 0, flash-ranked, and Tier 1 paths; reject paths
+               outside the repo or outside the tracked-file allowlist; truncate
+               oversized files; pack into repo-context.md within a byte budget.
 """
 
 import argparse
@@ -14,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 BINARY_EXT = {
 	".png",
@@ -138,7 +141,7 @@ def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
 				continue
 			try:
 				hits = _git(git_dir, "grep", "-l", "-w", "--full-name", name)
-			except subprocess.CalledProcessError:
+			except (subprocess.CalledProcessError, OSError):
 				continue
 			for hit in hits.strip().splitlines():
 				if hit and not _is_binary(hit):
@@ -150,13 +153,84 @@ def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
 	return candidates
 
 
+def parse_ranked_paths(raw_text: str) -> list[str]:
+	"""Parse a flash ranker response into a list of repo-relative paths.
+
+	Accepts raw JSON, JSON inside a Markdown code fence (with or without a
+	language tag), and prose containing a single JSON array. Only string
+	elements of a valid JSON list are returned; malformed input yields [].
+	"""
+	text = raw_text.strip()
+	if text.startswith("```"):
+		newline = text.find("\n")
+		text = text[newline + 1 :] if newline != -1 else text[3:]
+		closing = text.find("```")
+		if closing != -1:
+			text = text[:closing]
+		text = text.strip()
+	candidates = [text]
+	# Fallback for prose around the array: take the first [...] substring.
+	start, end = text.find("["), text.rfind("]")
+	if start != -1 and end > start:
+		candidates.append(text[start : end + 1])
+	for candidate in candidates:
+		try:
+			parsed = json.loads(candidate)
+		except (ValueError, TypeError):
+			continue
+		if isinstance(parsed, list):
+			return [item for item in parsed if isinstance(item, str)]
+	return []
+
+
+def _tracked_files(git_dir: str) -> set[str] | None:
+	"""Return tracked, non-binary paths, or None when git cannot list them."""
+	try:
+		out = _git(git_dir, "ls-files")
+	except (subprocess.CalledProcessError, OSError):
+		return None
+	return {f for f in out.splitlines() if f and not _is_binary(f)}
+
+
+def _validated_path(
+	git_dir: str, path: str, allowlist: set[str] | None, tier0: set[str]
+) -> str | None:
+	"""Return the real path for a safe, allowed path, or None to drop it.
+
+	A path must be repo-relative, normalized, inside the repo via realpath
+	(so `../`, absolute paths and escaping symlinks are rejected), and either
+	pinned in Tier 0 or present in the git ls-files allowlist. When git cannot
+	provide that allowlist, the realpath containment check alone is enforced.
+	"""
+	if not path or os.path.isabs(path):
+		return None
+	rel = os.path.normpath(path)
+	if rel == ".." or rel.startswith(".." + os.sep):
+		return None
+	if rel not in tier0 and allowlist is not None and rel not in allowlist:
+		return None
+	root = os.path.realpath(git_dir)
+	full = os.path.realpath(os.path.join(root, rel))
+	if full != root and not full.startswith(root + os.sep):
+		return None
+	return full
+
+
 def cmd_prepare(args: argparse.Namespace) -> None:
 	"""Identify Tier 0 and Tier 1 files; write candidates JSON."""
 	git_dir = args.git_dir
-	added, _deleted = _changed_files(git_dir, args.base_ref)
-	all_files = [
-		f for f in _git(git_dir, "ls-files").strip().splitlines() if f and not _is_binary(f)
-	]
+	try:
+		added, _deleted = _changed_files(git_dir, args.base_ref)
+	except (subprocess.CalledProcessError, OSError) as exc:
+		print(f"prepare: warning: could not read changed files: {exc}", file=sys.stderr)
+		added, _deleted = [], []
+	try:
+		all_files = [
+			f for f in _git(git_dir, "ls-files").strip().splitlines() if f and not _is_binary(f)
+		]
+	except (subprocess.CalledProcessError, OSError) as exc:
+		print(f"prepare: warning: git ls-files failed: {exc}", file=sys.stderr)
+		all_files = []
 	t0_list = _tier0(git_dir, added)
 	t1_list = _tier1(git_dir, added, all_files)
 	t0, t1 = set(t0_list), set(t1_list)
@@ -192,16 +266,25 @@ def cmd_pack(args: argparse.Namespace) -> None:
 			seen.add(path)
 			ordered.append(path)
 
+	# LLM-returned paths are untrusted: validate every one against the tracked
+	# file allowlist and realpath containment before reading it.
+	allowlist = _tracked_files(git_dir)
+	tier0_set = set(tier0)
+
 	repo_cap = args.repo_cap
 	file_cap = args.file_cap
 	included_full: list[str] = []
 	included_truncated: list[dict] = []
 	skipped_large: list[str] = []
+	rejected = 0
 	total = 0
 	body_parts: list[str] = []
 
 	for path in ordered:
-		full = os.path.join(git_dir, path)
+		full = _validated_path(git_dir, path, allowlist, tier0_set)
+		if full is None:
+			rejected += 1
+			continue
 		if not os.path.isfile(full) or _is_binary(path):
 			continue
 		size = os.path.getsize(full)
@@ -231,7 +314,11 @@ def cmd_pack(args: argparse.Namespace) -> None:
 		body_parts.append(block)
 		total += block_bytes
 
-	remaining = len(ordered) - len(included_full) - len(included_truncated) - len(skipped_large)
+	if rejected:
+		print(f"pack: rejected {rejected} unsafe or untracked paths", file=sys.stderr)
+	remaining = (
+		len(ordered) - len(included_full) - len(included_truncated) - len(skipped_large) - rejected
+	)
 
 	manifest = ["# Repository context manifest\n"]
 	manifest.append(f"Total packed: {total} bytes (cap {repo_cap})\n")
@@ -259,6 +346,12 @@ def cmd_pack(args: argparse.Namespace) -> None:
 	)
 
 
+def cmd_parse_rank(args: argparse.Namespace) -> None:
+	"""Write the parsed flash paths from stdin to stdout, one per line."""
+	for path in parse_ranked_paths(sys.stdin.read()):
+		print(path)
+
+
 def main() -> None:
 	"""Entry point for the CLI."""
 	parser = argparse.ArgumentParser(description=__doc__)
@@ -269,6 +362,9 @@ def main() -> None:
 	p.add_argument("--base-ref", required=True)
 	p.add_argument("--output", required=True)
 	p.set_defaults(func=cmd_prepare)
+
+	p = sub.add_parser("parse-rank", help="parse flash JSON (raw or fenced) into paths")
+	p.set_defaults(func=cmd_parse_rank)
 
 	p = sub.add_parser("pack")
 	p.add_argument("--git-dir", required=True)

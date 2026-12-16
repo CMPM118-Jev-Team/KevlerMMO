@@ -1,7 +1,8 @@
-"""Pack repository context for the review bot's Stage 2 turn."""
+"""Pack repository context for the review bot's single review turn."""
 
 import argparse
 import json
+import subprocess
 
 from scripts import pack_review_context as prc
 
@@ -210,3 +211,68 @@ def test_prepare_identifies_tier0_and_tier1(tmp_path, monkeypatch):
 	assert "llm_harness/policy.py" in data["tier0"]
 	assert "llm_harness/constants.py" in data["tier1"]
 	assert "tests/fast/test_policy.py" in data["tier1"]
+
+
+def test_prepare_failopen_on_git_error(tmp_path, monkeypatch):
+	"""A broken git command must not abort context preparation."""
+	(tmp_path / "AGENTS.md").write_text("# rules\n")
+
+	def boom(git_dir, *args):
+		raise subprocess.CalledProcessError(1, list(args))
+
+	monkeypatch.setattr(prc, "_git", boom)
+	out_path = tmp_path / "candidates.json"
+	prc.cmd_prepare(_ns(git_dir=str(tmp_path), base_ref="main", output=str(out_path)))
+	data = json.loads(out_path.read_text())
+	assert "AGENTS.md" in data["tier0"]
+	assert data["tier1"] == []
+	assert data["candidates"] == []
+
+
+def test_parse_ranked_paths_accepts_raw_and_fenced_json():
+	assert prc.parse_ranked_paths('["a.py", "b.py"]') == ["a.py", "b.py"]
+	assert prc.parse_ranked_paths('```json\n["a.py", "b.py"]\n```') == ["a.py", "b.py"]
+	assert prc.parse_ranked_paths('```\n["a.py"]\n```') == ["a.py"]
+
+
+def test_parse_ranked_paths_handles_prose_and_filters_non_strings():
+	assert prc.parse_ranked_paths('Sure: ["a.py", "b.py"] thanks') == ["a.py", "b.py"]
+	assert prc.parse_ranked_paths(
+		'Here you go:\n```json\n["a.py", "b.py"]\n```\nHope that helps.'
+	) == ["a.py", "b.py"]
+	assert prc.parse_ranked_paths('["a.py", 7, null, "b.py"]') == ["a.py", "b.py"]
+
+
+def test_parse_ranked_paths_rejects_malformed_input():
+	assert prc.parse_ranked_paths("not json at all") == []
+	assert prc.parse_ranked_paths('{"path": "a.py"}') == []
+	assert prc.parse_ranked_paths("") == []
+
+
+def test_pack_rejects_unsafe_and_untracked_paths(tmp_path, monkeypatch):
+	"""Ranker output cannot escape the repo or read untracked files."""
+	(tmp_path / "safe.py").write_text("# safe\n")
+	outside = tmp_path.parent / "outside-secret.txt"
+	outside.write_text("do-not-read\n")
+	candidates = {"tier0": [], "tier1": [], "candidates": []}
+	cand_path = tmp_path / "candidates.json"
+	cand_path.write_text(json.dumps(candidates))
+	ranked_path = tmp_path / "ranked.txt"
+	ranked_path.write_text(f"../etc/passwd\n{outside}\nuntracked.py\nsafe.py\n")
+	monkeypatch.setattr(prc, "_tracked_files", lambda git_dir: {"safe.py"})
+	out_path = tmp_path / "repo-context.md"
+	prc.cmd_pack(
+		_ns(
+			git_dir=str(tmp_path),
+			candidates=str(cand_path),
+			ranked=str(ranked_path),
+			output=str(out_path),
+			repo_cap=100_000,
+			file_cap=16_000,
+		)
+	)
+	content = out_path.read_text()
+	assert "## safe.py" in content
+	assert "untracked.py" not in content
+	assert "etc/passwd" not in content
+	assert "do-not-read" not in content

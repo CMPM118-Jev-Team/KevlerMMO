@@ -212,6 +212,12 @@ design and correctness, then security and performance, then readability and test
   `file:line`, why it matters and the direction of the fix. Do not speculate, do
   not invent problems and do not repeat linter output.
 
+* Before reporting a `blocker` or `major` finding, actively try to disprove it
+  by checking exact language, CLI, and library semantics, control flow, and
+  callers in the provided files. Never mark an unverified language or runtime
+  edge case as `blocker` or `major`; if you cannot prove it from the code and
+  diff alone, downgrade it to a `minor` question or omit it.
+
 * Separate what was verified from the code and diff from what was inferred. Do
   not report skipped local test or check commands.
 

@@ -36,6 +36,13 @@ allowance_for_key() {
       | if length == 0 then 0 else min end)' "$RUNNER_TEMP/usage.json"
 }
 
+# True when either the openrouter USD budget or the usage session is
+# exhausted. Takes the usage JSON file path as its only argument.
+is_exhausted() {
+  jq -e '([.budgets[]? | select(.provider == "openrouter" and .unit == "usd") | .status] | any(. == "exhausted"))
+    or .meters.session.status == "exhausted"' "$1" > /dev/null
+}
+
 # Probe every BAYLEAF_API_KEY* env var, set BEST_NAME / BEST_KEY /
 # BEST_ALLOWANCE to the highest-balance key. Returns 1 if no valid key
 # was found. Logs only the env var name and numeric balance; never
@@ -51,8 +58,7 @@ choose_best_key() {
       *) echo "Key $name: not an app token (expected sk-bayleaf-grant-...); skipping" >&2; continue ;;
     esac
     if bal=$(allowance_for_key "$val"); then
-      if jq -e '([.budgets[]? | select(.provider == "openrouter" and .unit == "usd") | .status]
-        | index("exhausted")) or .meters.session.status == "exhausted"' "$RUNNER_TEMP/usage.json" > /dev/null; then
+      if is_exhausted "$RUNNER_TEMP/usage.json"; then
         bal=0
       fi
       echo "Key $name: remaining \$$bal" >&2
@@ -72,11 +78,10 @@ choose_best_key() {
 choose() {
   local a
   a=$(allowance) || { echo "Could not read allowance; using flash." >&2; echo "$FLASH_MODELS"; return; }
-  if jq -e '([.budgets[]? | select(.provider == "openrouter" and .unit == "usd") | .status]
-    | index("exhausted")) or .meters.session.status == "exhausted"' "$RUNNER_TEMP/usage.json" > /dev/null; then
+  if is_exhausted "$RUNNER_TEMP/usage.json"; then
     a=0
   fi
-  echo "Allowance \$$a; stage minimum \$$1" >&2
+  echo "Allowance \$$a; review minimum \$$1" >&2
   if awk -v a="$a" -v t="$1" 'BEGIN { exit !(a >= t) }'; then
     echo "$PRO_MODELS $FLASH_MODELS"
   else
