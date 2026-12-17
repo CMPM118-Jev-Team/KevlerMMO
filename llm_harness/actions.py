@@ -53,7 +53,7 @@ def options_from_masks(
 	"""
 	options = _move_options(masks)
 	options += _attack_options(masks, targets, max_targets)
-	options += _use_options(masks)
+	options += _use_options(masks, item_kinds)
 	options += _destroy_options(masks, item_kinds)
 	options += _sell_options(masks, max_sell_items, sell_prices, item_kinds)
 	options += _buy_options(masks, market_rows, max_buy, listing_kinds)
@@ -87,14 +87,14 @@ def _attack_options(masks, targets, max_targets) -> list[Option]:
 	]
 
 
-def _use_options(masks) -> list[Option]:
+def _use_options(masks, item_kinds) -> list[Option]:
 	use = masks.get("Use", {}).get("InventoryItem")
 	if use is None:
 		return []
+	slots = range(len(use) - 1)
 	return [
 		Option(f"use:{slot}", "Use", {"InventoryItem": slot})
-		for slot, allowed in enumerate(use[:-1])
-		if allowed
+		for slot in _allowed_rows(slots, use, len(use), item_kinds)
 	]
 
 

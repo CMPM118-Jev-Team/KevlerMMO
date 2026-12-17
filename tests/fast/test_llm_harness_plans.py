@@ -128,6 +128,51 @@ def test_trades_of_one_type_are_one_entry_with_follow_up_questions():
 	assert resolve_plan({"plan": "fly"}, menu) is None
 
 
+def test_sell_price_follow_up_explains_the_one_gold_floor():
+	options = tuple(
+		Option(f"sell:0:{gold}", "Sell", {"InventoryItem": 0, "Price": gold - 1}) for gold in (1, 2)
+	)
+	menu = plans(quiet(inventory=(Item(0, 16, 1, 1, False),), options=options))
+	questions = plan_questions(menu)
+
+	assert set(questions) == {"plan", "sell_price"}
+	text = questions["sell_price"]["instructions"]
+	assert "unsold at a price above 1 gold" in text
+	assert "unsold at 1 gold" in text
+
+
+def test_asymmetric_trade_options_stay_individual_plans():
+	options = tuple(
+		Option(f"sell:{slot}:{gold}", "Sell", {"InventoryItem": slot, "Price": gold - 1})
+		for slot, gold in ((0, 1), (0, 2), (1, 2))
+	)
+	inventory = (Item(0, 16, 1, 1, False), Item(1, 16, 1, 1, False))
+	menu = plans(quiet(inventory=inventory, options=options))
+	questions = plan_questions(menu)
+
+	assert set(questions) == {"plan"}
+	assert "sell" not in questions["plan"]["criteria"]
+	assert {"sell:0:1", "sell:0:2", "sell:1:2"} <= set(questions["plan"]["criteria"])
+	assert resolve_plan({"plan": "sell:1:2"}, menu) == "sell:1:2"
+	assert resolve_plan({"plan": "sell"}, menu) is None
+
+
+def test_every_cartesian_sell_answer_pair_resolves():
+	options = tuple(
+		Option(f"sell:{slot}:{gold}", "Sell", {"InventoryItem": slot, "Price": gold - 1})
+		for slot in (0, 1)
+		for gold in (1, 2)
+	)
+	inventory = (Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False))
+	menu = plans(quiet(inventory=inventory, options=options))
+
+	assert set(plan_questions(menu)) == {"plan", "sell_item", "sell_price"}
+	for slot in ("0", "1"):
+		for gold in ("1", "2"):
+			answers = {"plan": "sell", "sell_item": slot, "sell_price": gold}
+			assert resolve_plan(answers, menu) == f"sell:{slot}:{gold}"
+
+
 def test_the_plan_question_offers_every_plan_and_waiting():
 	questions = plan_questions(plans(quiet(tiles=make_tiles({(0, -2): WATER}))))
 	assert set(questions) == {"plan"}  # no trades, no follow-ups

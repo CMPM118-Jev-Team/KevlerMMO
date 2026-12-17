@@ -11,7 +11,7 @@ Each sentence follows what the predicate counts in ``nmmo.task.base_predicates``
 events are summed over the episode, "at once" where only the current state counts.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 # CountEvent events, as "<sentence> <N> times"; EARN_GOLD is logged for the seller
@@ -35,7 +35,7 @@ EVENTS = {
 }
 
 # the weapon and ammunition FullyArmed checks, and the tool PracticeSkillWithTool asks for
-ARMS = {"melee": ("spear", "whetstone"), "range": ("bow", "arrows"), "mage": ("wand", "runes")}
+ARMS = {"melee": ("spear", "whetstone"), "range": ("bow", "arrow"), "mage": ("wand", "runes")}
 TOOLS = {
 	"melee": "spear",
 	"range": "bow",
@@ -72,8 +72,8 @@ def _plural(item: str, n: int) -> str:
 
 
 def _a(item: str) -> str:
-	if item.endswith("s"):  # gloves, runes, arrows
-		return item
+	if item == "ammunition" or (item.endswith("s") and item != "grass"):
+		return item  # gloves, runes, arrows are plural; grass is singular
 	return f"{'an' if item[0] in 'aeiou' else 'a'} {item}"
 
 
@@ -94,30 +94,53 @@ def _consume(kw: Mapping[str, Any]) -> str:
 
 def _seen(kw: Mapping[str, Any]) -> str:
 	target = kw["target"]
-	return target.replace("_", " ") if isinstance(target, str) else f"agent {target}"
+	if isinstance(target, str):
+		return f"the {target.replace('_', ' ')}"
+	if isinstance(target, Iterable) and not isinstance(target, (str, bytes)):
+		return f"one of agents {', '.join(str(agent) for agent in target)}"
+	return f"agent {target}"
+
+
+def _seen_group(kw: Mapping[str, Any]) -> str:
+	target = kw["target"]
+	return f"a member of the {target.replace('_', ' ')}" if isinstance(target, str) else _seen(kw)
+
+
+def _defeat(kw: Mapping[str, Any]) -> str:
+	n = int(kw["num_agent"])
+	kind = "NPC" if kw["agent_type"] == "npc" else "other agent"
+	return f"Defeat {n} {_plural(kind, n)} of level {kw['level']} or higher."
+
+
+def _fully_armed(kw: Mapping[str, Any]) -> str:
+	style = name(kw["combat_style"])
+	weapon, ammo = ARMS.get(style, (f"{style} weapon", "ammunition"))
+	return (
+		"Have a hat, a top, a bottom, "
+		f"{_a(weapon)} and {_a(ammo)} of level {kw['level']} or higher equipped at once."
+	)
+
+
+def _practice_with_tool(kw: Mapping[str, Any]) -> str:
+	skill = name(kw["skill"])
+	tool = TOOLS.get(skill, f"{skill} tool")
+	return f"Equip {_a(tool)} and gain {kw['exp']} experience in the {skill} skill."
 
 
 KINDS: dict[str, Callable[[Mapping[str, Any]], str]] = {
 	"AttainSkill": lambda kw: f"Reach level {kw['level']} in the {name(kw['skill'])} skill.",
 	"BuyItem": _items("Buy", " from the market in total"),
-	"CanSeeAgent": lambda kw: f"Get close enough to see the {_seen(kw)}.",
-	"CanSeeGroup": lambda kw: f"Get close enough to see a member of the {_seen(kw)}.",
-	"CanSeeTile": lambda kw: f"Get close enough to see a {name(kw['tile_type'])} tile.",
+	"CanSeeAgent": lambda kw: f"Get close enough to see {_seen(kw)}.",
+	"CanSeeGroup": lambda kw: f"Get close enough to see {_seen_group(kw)}.",
+	"CanSeeTile": lambda kw: f"Get close enough to see {_a(name(kw['tile_type']))} tile.",
 	"ConsumeItem": _consume,
 	"CountEvent": lambda kw: f"{EVENTS.get(kw['event'], kw['event'])} {_times(int(kw['N']))}.",
-	"DefeatEntity": lambda kw: (
-		f"Defeat {kw['num_agent']} {'NPCs' if kw['agent_type'] == 'npc' else 'other agents'} "
-		f"of level {kw['level']} or higher."
-	),
+	"DefeatEntity": _defeat,
 	"EarnGold": lambda kw: (
 		f"Earn {kw['amount']} gold in total, by selling on the market or looting defeated enemies."
 	),
 	"EquipItem": lambda kw: f"Equip {_a(name(kw['item']))} of level {kw['level']} or higher.",
-	"FullyArmed": lambda kw: (
-		"Have a hat, a top, a bottom, "
-		f"{_a(ARMS[name(kw['combat_style'])][0])} and {_a(ARMS[name(kw['combat_style'])][1])} "
-		f"of level {kw['level']} or higher equipped at once."
-	),
+	"FullyArmed": _fully_armed,
 	"HarvestItem": _items("Harvest", " in total"),
 	"HoardGold": lambda kw: f"Hold {kw['amount']} gold at once.",
 	"ListItem": _items("List", " for sale on the market in total"),
@@ -130,10 +153,7 @@ KINDS: dict[str, Callable[[Mapping[str, Any]], str]] = {
 	"PracticeInventoryManagement": lambda kw: (
 		f"Stay alive until tick {kw['num_tick']} with at least {kw['space']} inventory slots free."
 	),
-	"PracticeSkillWithTool": lambda kw: (
-		f"Equip {_a(TOOLS[name(kw['skill'])])} and gain {kw['exp']} experience "
-		f"in the {name(kw['skill'])} skill."
-	),
+	"PracticeSkillWithTool": _practice_with_tool,
 	"ScoreHit": lambda kw: (
 		f"Land {kw['N']} {_plural('hit', int(kw['N']))} with {name(kw['combat_style'])} attacks."
 	),

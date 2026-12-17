@@ -121,10 +121,57 @@ def test_legal_view_groups_every_head():
 	assert view["attack_styles"] == ["melee", "range"]
 	assert view["use"] == [0]
 	assert view["destroy"] == [0]
-	assert view["sell"] == [{"slot": 0, "gold": 10}, {"slot": 0, "gold": 50}]
+	assert view["sell"] == {"slots": [0], "gold": [10, 50]}
 	assert view["buy"] == [4, 6]
-	assert view["give"] == [{"slot": 0, "target": 3}, {"slot": 0, "target": 5}]
-	assert view["give_gold"] == [{"target": 3, "gold": 1}, {"target": 5, "gold": 1}]
+	assert view["give"] == {"slots": [0], "targets": [3, 5]}
+	assert view["give_gold"] == {"targets": [3, 5], "gold": [1]}
+
+
+def test_legal_view_factors_sell_prices_instead_of_the_cartesian_product():
+	options = tuple(
+		Option(f"sell:0:{gold}", "Sell", {"InventoryItem": 0, "Price": gold - 1})
+		for gold in range(1, 13)
+	)
+
+	assert legal_view(options)["sell"] == {"slots": [0], "gold": list(range(1, 13))}
+
+
+@pytest.mark.parametrize(
+	("head", "options"),
+	[
+		(
+			"attack",
+			(
+				Option("attack:3:melee", "Attack", {"Style": 0, "Target": 3}),
+				Option("attack:5:range", "Attack", {"Style": 1, "Target": 5}),
+			),
+		),
+		(
+			"sell",
+			(
+				Option("sell:0:1", "Sell", {"InventoryItem": 0, "Price": 0}),
+				Option("sell:1:2", "Sell", {"InventoryItem": 1, "Price": 1}),
+			),
+		),
+		(
+			"give",
+			(
+				Option("give:0:3", "Give", {"InventoryItem": 0, "Target": 3}),
+				Option("give:1:5", "Give", {"InventoryItem": 1, "Target": 5}),
+			),
+		),
+		(
+			"give_gold",
+			(
+				Option("give_gold:3:1", "GiveGold", {"Price": 0, "Target": 3}),
+				Option("give_gold:5:2", "GiveGold", {"Price": 1, "Target": 5}),
+			),
+		),
+	],
+)
+def test_legal_view_rejects_an_asymmetric_product(head, options):
+	with pytest.raises(ValueError, match=f"{head} options must cover the full product"):
+		legal_view(options)
 
 
 def test_legal_view_omits_empty_heads():

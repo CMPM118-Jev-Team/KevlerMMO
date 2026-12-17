@@ -96,6 +96,21 @@ def test_frame_reuses_the_decisions_request_verbatim():
 	assert frame["questions"] == {"q": {}}
 
 
+def test_plan_fallback_state_omits_the_legal_menu():
+	frame = build_frame(full_snapshot(), Decision(action={}, source="idle"))
+
+	assert "legal" not in frame["state"]
+	assert frame["questions"]["plan"]["type"] == "choice"
+
+
+def test_direct_fallback_state_keeps_the_legal_menu():
+	snapshot = full_snapshot()
+	frame = build_frame(snapshot, Decision(action={}, source="idle", decision_strategy="direct"))
+
+	assert frame["state"] == to_state(snapshot)
+	assert frame["questions"] == {}
+
+
 def test_grid_matches_the_state_map_and_entity_markers_are_centred():
 	snapshot = full_snapshot()
 	frame = build_frame(snapshot, model_decision())

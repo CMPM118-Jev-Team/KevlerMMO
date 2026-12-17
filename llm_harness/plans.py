@@ -20,6 +20,7 @@ from llm_harness.perception import (
 	describe_entity,
 	describe_item,
 	describe_listing,
+	is_full_product,
 	offset_text,
 	usable_items,
 )
@@ -44,6 +45,13 @@ ONE_TICK = ("use", "trade")  # plan kinds that are a single action
 PLAN_QUESTION = "plan"
 WAIT = "stay"  # the answer that keeps the agent where it is
 
+SELL_PRICE_GUIDANCE = (
+	"`your_sales` counts how your earlier listings at each price went. If an item went "
+	"unsold at a price above 1 gold, ask for less than that price; if it sold, ask for "
+	"the same or a little more. If it went unsold at 1 gold, try another item or wait "
+	"rather than relisting it."
+)
+
 # trade plan ids are "<type>:<detail>[:<detail>]": the plan-question text for the type, and
 # the follow-up question (name, text) for each detail
 TRADES = {
@@ -51,12 +59,7 @@ TRADES = {
 		f"List an item for sale (it sells only if someone buys it within {C.LISTING_TICKS} ticks)",
 		(
 			("sell_item", "Which item should `you` sell?"),
-			(
-				"sell_price",
-				"For how much gold? `your_sales` counts how your earlier listings at each "
-				"price went. If an item went unsold at a price, ask for less than that price; "
-				"if it sold, ask for the same or a little more.",
-			),
+			("sell_price", f"For how much gold? {SELL_PRICE_GUIDANCE}"),
 		),
 	),
 	"buy": ("Buy an item from the market", (("buy_listing", "Which listing should `you` buy?"),)),
@@ -159,12 +162,26 @@ def resolve_plan(answers: dict[str, str | None], menu: tuple[Plan, ...]) -> str 
 
 
 def _trade_groups(menu: tuple[Plan, ...]) -> dict[str, list[Plan]]:
-	"""Trade plans by type, for the types with two or more plans."""
+	"""Trade plans by type, for the types with two or more plans that form a full
+	Cartesian product over their follow-up details.
+
+	Only a Cartesian product lets independent follow-up answers always name an offered
+	plan. An asymmetric group stays in the plan question as individual plans instead.
+	"""
 	groups: dict[str, list[Plan]] = {}
 	for plan in menu:
-		if plan.kind == "trade":
+		if plan.kind == "trade" and plan.plan_id.split(":")[0] in TRADES:
 			groups.setdefault(plan.plan_id.split(":")[0], []).append(plan)
-	return {group: plans for group, plans in groups.items() if len(plans) > 1}
+	return {
+		group: members
+		for group, members in groups.items()
+		if len(members) > 1 and _is_cartesian(members)
+	}
+
+
+def _is_cartesian(members: list[Plan]) -> bool:
+	"""True when the plans cover every combination of their detail values."""
+	return is_full_product(plan.plan_id.split(":")[1:] for plan in members)
 
 
 def _steps(n: int) -> str:

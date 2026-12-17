@@ -19,6 +19,7 @@ from llm_harness.perception import (
 	listing_state,
 	render_map,
 	to_state,
+	without_legal,
 )
 from llm_harness.plans import plan_questions, plans
 from llm_harness.policy import Decision
@@ -65,7 +66,14 @@ def build_frame(snapshot: Snapshot, decision: Decision) -> dict:
 	"""
 	response = decision.response
 	bundle = decision.bundle
-	state = bundle.state if bundle else (decision.state or to_state(snapshot))
+	if bundle:
+		state = bundle.state
+	elif decision.state:
+		state = decision.state
+	else:
+		state = to_state(snapshot)
+		if decision.decision_strategy != "direct":
+			state = without_legal(state)
 	questions = (
 		bundle.questions
 		if bundle

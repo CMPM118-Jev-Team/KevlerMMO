@@ -109,6 +109,17 @@ def test_identical_items_and_listings_are_offered_once():
 	assert ids(got, "Buy") == ["buy:0", "buy:2"]  # same ration, different price stays
 
 
+def test_identical_usable_items_are_offered_once():
+	use = [1, 1, 1, 0, 1] + [0] * 7 + [1]
+	ration, spear = (16, 1, 1, False, 0), (5, 1, 1, False, 0)
+	got = options_from_masks(
+		masks(Use={"InventoryItem": use}),
+		item_kinds={0: ration, 1: ration, 2: ration, 3: ration, 4: spear},
+	)
+
+	assert ids(got, "Use") == ["use:0", "use:4"]
+
+
 def test_give_gold_is_limited_to_nearby_targets():
 	assert ids(options_from_masks(masks(), targets=[1, 2]), "GiveGold") == ["give_gold:1:1"]
 

@@ -6,10 +6,10 @@ simulator.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from nmmo.core.tile import TileState
 from nmmo.lib.event_code import EventCode
-from nmmo.lib.event_log import EventState
 from nmmo.systems.item import ItemState
 
 from llm_harness.actions import options_from_masks
@@ -20,6 +20,19 @@ from llm_harness.task_text import describe_task
 
 TILE_COLS = TileState.State.attr_name_to_col
 ITEM_COLS = ItemState.State.attr_name_to_col
+
+
+@dataclass
+class _Listing:
+	"""One LIST_ITEM event and whether a matching BUY_ITEM has closed it."""
+
+	seller: int
+	tick: int
+	type_id: int
+	level: int
+	quantity: int
+	price: int
+	sold: bool = False
 
 
 def snapshot(
@@ -194,25 +207,77 @@ def _inventory(view) -> tuple[Item, ...]:
 	return tuple(items)
 
 
+def _market_history(realm):
+	"""Incrementally index LIST_ITEM and BUY_ITEM events by seller.
+
+	nmmo appends event rows and never removes them, so reading only rows added since the
+	last call avoids rescanning the episode event log per tick. The cache is per realm and
+	rebuilds when ``reset`` replaces the table's id allocator; a table expansion replaces
+	``_data`` but keeps the allocator. A buy closes the latest listing of its item id only
+	when the type, level, quantity, price and listing tick window all match.
+	"""
+	events, col = realm.datastore, realm.event_log.attr_to_col
+	table = events.table("Event")
+	allocator = table._id_allocator
+	state = getattr(realm, "_llm_harness_market_history", None)
+	if state is None or state["allocator"] is not allocator:
+		state = {"allocator": allocator, "next_row": 1, "listings": {}, "latest": {}}
+		realm._llm_harness_market_history = state
+
+	# Event rows get sequential ids from 1 and are never deleted, so this is the last
+	# allocated row (0 before the first event).
+	end = allocator.max_id - 1 - len(allocator.free)
+	data = table._data
+	for row_id in range(state["next_row"], end + 1):
+		row = data[row_id]
+		event = int(row[col["event"]])
+		if event == EventCode.LIST_ITEM:
+			listing = _Listing(
+				seller=int(row[col["ent_id"]]),
+				tick=int(row[col["tick"]]),
+				type_id=int(row[col["item_type"]]),
+				level=int(row[col["level"]]),
+				quantity=int(row[col["quantity"]]),
+				price=int(row[col["price"]]),
+			)
+			state["listings"].setdefault(listing.seller, []).append(listing)
+			state["latest"][int(row[col["item_id"]])] = listing
+		elif event == EventCode.BUY_ITEM:
+			listing = state["latest"].get(int(row[col["item_id"]]))
+			if listing is not None and not listing.sold and _matches_sale(listing, row, col):
+				listing.sold = True
+	state["next_row"] = max(state["next_row"], end + 1)
+	return state["listings"]
+
+
+def _matches_sale(listing: _Listing, row, col) -> bool:
+	"""True when a BUY_ITEM row closes ``listing`` with matching fields in its window."""
+	buy_tick = int(row[col["tick"]])
+	return (
+		1 <= buy_tick - listing.tick <= LISTING_TICKS
+		and int(row[col["ent_id"]]) != listing.seller
+		and int(row[col["item_type"]]) == listing.type_id
+		and int(row[col["level"]]) == listing.level
+		and int(row[col["quantity"]]) == listing.quantity
+		and int(row[col["price"]]) == listing.price
+	)
+
+
 def _sales(realm, my_id: int, limit: int = 8) -> tuple[Sale, ...]:
 	"""How the agent's finished listings went, counted per item, level and price, latest
-	first. Read from nmmo's event log: a sale is another agent's BUY_ITEM of the same item
-	while the listing was up. Listings that are still up are left out."""
-	events, col = realm.datastore, realm.event_log.attr_to_col
-	listed = EventState.Query.by_event(events, EventCode.LIST_ITEM)
-	listed = listed[listed[:, col["ent_id"]] == my_id]
-	if not len(listed):
+	first. Read from nmmo's event log: a sale is a BUY_ITEM matching the listing while it
+	was up. Buy executes before Sell in nmmo, so a listing cannot be bought on its own
+	tick; buys must land at listing tick +1 through +LISTING_TICKS. Listings that are
+	still up are left out."""
+	listed = _market_history(realm).get(my_id, ())
+	if not listed:
 		return ()
-	bought = EventState.Query.by_event(events, EventCode.BUY_ITEM)
-	buys = {(int(row[col["item_id"]]), int(row[col["tick"]])) for row in bought}
 	counts: dict[tuple[int, int, int], list[int]] = {}
-	for row in sorted(listed, key=lambda row: -row[col["tick"]]):
-		item_id, tick = int(row[col["item_id"]]), int(row[col["tick"]])
-		sold = any((item_id, tick + up) in buys for up in range(1, LISTING_TICKS + 1))
-		if not sold and realm.tick - tick < LISTING_TICKS:
+	for listing in sorted(listed, key=lambda listing: -listing.tick):
+		if not listing.sold and realm.tick - listing.tick < LISTING_TICKS:
 			continue
-		key = (int(row[col["item_type"]]), int(row[col["level"]]), int(row[col["price"]]))
-		counts.setdefault(key, [0, 0])[0 if sold else 1] += 1
+		key = (listing.type_id, listing.level, listing.price)
+		counts.setdefault(key, [0, 0])[0 if listing.sold else 1] += 1
 	return tuple(Sale(*key, *count) for key, count in list(counts.items())[:limit])
 
 

@@ -33,6 +33,27 @@ def test_direct_control_keeps_the_legal_menu_its_questions_point_at():
 	assert bundle.state["legal"] == to_state(snapshot)["legal"]
 
 
+def test_plan_build_does_not_mutate_the_context_facts():
+	class Capture:
+		context = None
+
+		def enrich(self, context, snapshot):
+			self.context = context
+
+	capture = Capture()
+	strategy = PromptStrategy(
+		"capture",
+		JsonStateRenderer(),
+		{"plan": PlanQuestionBuilder()},
+		(capture,),
+	)
+	snapshot = make_snapshot()
+	bundle = strategy.build(snapshot, plans(snapshot))
+
+	assert "legal" in capture.context.facts
+	assert "legal" not in bundle.state
+
+
 def test_trigger_is_not_added_when_absent():
 	snapshot = make_snapshot()
 

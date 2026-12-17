@@ -11,6 +11,8 @@ pytest.importorskip("nmmo")
 import numpy as np
 from llm_harness_fixtures import make_small_game
 from nmmo.entity.npc import NPC
+from nmmo.lib.event_code import EventCode
+from nmmo.lib.event_log import EventState
 from nmmo.systems import item as nmmo_item
 from nmmo.task import base_predicates as bp
 from nmmo.task.task_api import Task
@@ -168,3 +170,129 @@ def test_the_sales_record_counts_sold_and_unsold_listings(tmp_path):
 		(20, 0, 1),
 	]
 	assert snapshot(env, 2, obs).sales == ()  # the buyer listed nothing
+
+
+def test_market_history_tracks_new_events_without_requerying_by_event(tmp_path, monkeypatch):
+	env, _ = make_small_game(tmp_path)
+	seller, buyer = env.realm.players[1], env.realm.players[2]
+	seller.inventory.receive(nmmo_item.Ration(env.realm, 1))
+	buyer.gold.update(10)
+	obs, *_ = env.step({})
+
+	def fail_by_event(*args, **kwargs):
+		raise AssertionError("market history should read new Event rows incrementally")
+
+	monkeypatch.setattr(EventState.Query, "by_event", fail_by_event)
+	assert snapshot(env, 1, obs).sales == ()
+	assert snapshot(env, 2, obs).sales == ()
+	slot = next(i.slot for i in snapshot(env, 1, obs).inventory if i.name == "ration")
+	obs, *_ = env.step({1: {"Sell": {"InventoryItem": slot, "Price": 1}}})
+	row = snapshot(env, 2, obs).market[0].index
+	obs, *_ = env.step({2: {"Buy": {"MarketItem": row}}})
+	assert snapshot(env, 1, obs).sales == (Sale(16, 1, 2, 1, 0),)
+
+
+def record_market_event(
+	realm, event, entity_id, tick, *, type_id, price, item_id, level=1, quantity=1
+):
+	row = EventState(realm.datastore)
+	for name, value in {
+		"recorded": 1,
+		"ent_id": entity_id,
+		"tick": tick,
+		"event": event,
+		"type": type_id,
+		"level": level,
+		"number": quantity,
+		"gold": price,
+		"target_ent": item_id,
+	}.items():
+		getattr(row, name).update(value)
+
+
+def test_sales_match_buys_on_every_listing_field_and_only_the_latest_item_id(tmp_path):
+	env, obs = make_small_game(tmp_path)
+	while env.realm.tick < C.LISTING_TICKS + 2:
+		obs, *_ = env.step({})
+	assert snapshot(env, 1, obs).sales == ()  # seed the incremental cache
+	realm = env.realm
+	ration, whetstone = nmmo_item.Ration.ITEM_TYPE_ID, nmmo_item.Whetstone.ITEM_TYPE_ID
+	listed = realm.tick - C.LISTING_TICKS - 1
+
+	def listing(price, item_id, *, type_id=ration, level=1, quantity=1):
+		record_market_event(
+			realm,
+			EventCode.LIST_ITEM,
+			1,
+			listed,
+			type_id=type_id,
+			level=level,
+			quantity=quantity,
+			price=price,
+			item_id=item_id,
+		)
+
+	def buy(price, item_id, *, buyer=2, type_id=ration, level=1, quantity=1, tick=listed + 1):
+		record_market_event(
+			realm,
+			EventCode.BUY_ITEM,
+			buyer,
+			tick,
+			type_id=type_id,
+			level=level,
+			quantity=quantity,
+			price=price,
+			item_id=item_id,
+		)
+
+	listing(2, 101)
+	buy(2, 101)
+	listing(4, 102)
+	buy(5, 102)  # wrong price
+	listing(4, 103)
+	buy(4, 103, type_id=whetstone)  # wrong type
+	listing(4, 104, quantity=2)
+	buy(4, 104)  # wrong quantity
+	listing(4, 105, level=2)
+	buy(4, 105)  # wrong level
+	listing(6, 106)
+	buy(6, 106, buyer=1)  # seller cannot buy their own listing
+	listing(8, 107)
+	buy(8, 107, tick=listed)  # same tick is outside the window
+	listing(10, 108)
+	buy(10, 108, tick=listed + C.LISTING_TICKS + 1)  # too late
+	listing(12, 200)
+	listing(14, 200)  # same item id reused; only the latest listing can sell
+	buy(14, 200)
+	counts = {
+		(s.type_id, s.level, s.price): (s.sold, s.unsold) for s in snapshot(env, 1, obs).sales
+	}
+	assert counts == {
+		(ration, 1, 2): (1, 0),
+		(ration, 1, 4): (0, 3),
+		(ration, 2, 4): (0, 1),
+		(ration, 1, 6): (0, 1),
+		(ration, 1, 8): (0, 1),
+		(ration, 1, 10): (0, 1),
+		(ration, 1, 12): (0, 1),
+		(ration, 1, 14): (1, 0),
+	}
+
+
+def test_sales_cache_does_not_leak_across_reset(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	seller = env.realm.players[1]
+	seller.inventory.receive(nmmo_item.Ration(env.realm, 1))
+	obs, *_ = env.step({})
+	slot = next(i.slot for i in snapshot(env, 1, obs).inventory if i.name == "ration")
+	obs, *_ = env.step({1: {"Sell": {"InventoryItem": slot, "Price": 1}}})
+	for _ in range(C.LISTING_TICKS):
+		obs, *_ = env.step({})
+	assert snapshot(env, 1, obs).sales == (Sale(16, 1, 2, 0, 1),)
+	old_tick = env.realm.tick
+
+	obs, *_ = env.reset(seed=2, make_task_fn=lambda: make_tasks(env))
+	while env.realm.tick < old_tick:
+		obs, *_ = env.step({})
+	assert env.realm.tick == old_tick
+	assert snapshot(env, 1, obs).sales == ()
