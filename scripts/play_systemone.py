@@ -38,7 +38,7 @@ from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.decisions import preview_request
-from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
+from llm_harness.env import make_env, make_tasks, record_replay, save_replay
 from llm_harness.frame import build_frame
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
@@ -91,7 +91,11 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--ticks", type=int, default=100)
 	parser.add_argument("--seed", type=int, default=1)
 	parser.add_argument("--map-id", type=int, default=7)
-	parser.add_argument("--task-text", default=DEFAULT_TASK_TEXT)
+	parser.add_argument(
+		"--task-text",
+		default=None,
+		help="give every agent this task sentence; default: each agent's own task",
+	)
 	parser.add_argument("--model", default=DEFAULT_MODEL)
 	parser.add_argument("--prompt-strategy", default="full-json")
 	parser.add_argument("--decision-strategy", default="plan")
@@ -434,6 +438,7 @@ def main() -> int:
 	truncations = 0
 	ticks = 0
 	shown = False
+	rewards: dict = {}  # last step's rewards, shown to Jev as reward_last_tick
 
 	try:
 		with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as pool, out:
@@ -445,7 +450,14 @@ def main() -> int:
 					break
 
 				snaps = [
-					snapshot(env, agent_id, obs, task_text=args.task_text) for agent_id in alive
+					snapshot(
+						env,
+						agent_id,
+						obs,
+						task_text=args.task_text,
+						reward=rewards.get(agent_id, 0.0),
+					)
+					for agent_id in alive
 				]
 				shown = maybe_show_preview(args, snaps[0], shown)
 

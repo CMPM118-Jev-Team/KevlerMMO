@@ -28,6 +28,10 @@ fi
 PATH=$bin:$PATH
 export PATH
 
+# In a linked worktree git exports GIT_DIR, and every git command the checks run
+# would then act on the real repository, even from a test's temporary folder.
+unset GIT_DIR GIT_WORK_TREE
+
 exec "$python" -m pre_commit hook-impl \
 	--config="$root/.pre-commit-config.yaml" \
 	--hook-type="$hook_type" \

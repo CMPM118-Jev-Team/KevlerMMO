@@ -66,7 +66,8 @@ def test_attack_options_respect_the_mask():
 
 
 def test_sell_price_id_is_gold():
-	assert ids(options_from_masks(masks()), "Sell") == ["sell:0:10", "sell:0:50", "sell:0:99"]
+	prices = (1, 2, 3, 4, 5, 8, 10, 12, 20, 35, 60, 99)
+	assert ids(options_from_masks(masks()), "Sell") == [f"sell:0:{gold}" for gold in prices]
 
 
 def test_a_mask_without_prices_yields_no_price_options():
@@ -81,6 +82,42 @@ def test_a_mask_without_prices_yields_no_price_options():
 
 def test_buy_follows_market_order_and_mask():
 	assert ids(options_from_masks(masks(), market_rows=[2, 1, 0]), "Buy") == ["buy:2"]
+
+
+def test_identical_items_and_listings_are_offered_once():
+	# four identical rations would otherwise fill the four sell slots and hide the spear
+	slots = [1, 1, 1, 1, 1] + [0] * 7 + [1]
+	ration, spear = (16, 1, 1, False), (5, 1, 1, False)
+	got = options_from_masks(
+		masks(
+			Sell={"InventoryItem": slots, "Price": [1] * 99},
+			Destroy={"InventoryItem": [0, *slots[1:]]},
+			Buy={"MarketItem": [1, 1, 1] + [0] * 381 + [1]},
+		),
+		item_kinds={0: ration, 1: ration, 2: ration, 3: ration, 4: spear},
+		listing_kinds={0: (16, 1, 5), 1: (16, 1, 5), 2: (16, 1, 6)},
+		sell_prices=(9, 49),
+	)
+
+	assert ids(got, "Sell") == [
+		"sell:0:10",
+		"sell:0:50",
+		"sell:4:10",
+		"sell:4:50",
+	]
+	assert ids(got, "Destroy") == ["destroy:1", "destroy:4"]  # slot 0 is not legal, so slot 1
+	assert ids(got, "Buy") == ["buy:0", "buy:2"]  # same ration, different price stays
+
+
+def test_identical_usable_items_are_offered_once():
+	use = [1, 1, 1, 0, 1] + [0] * 7 + [1]
+	ration, spear = (16, 1, 1, False, 0), (5, 1, 1, False, 0)
+	got = options_from_masks(
+		masks(Use={"InventoryItem": use}),
+		item_kinds={0: ration, 1: ration, 2: ration, 3: ration, 4: spear},
+	)
+
+	assert ids(got, "Use") == ["use:0", "use:4"]
 
 
 def test_give_gold_is_limited_to_nearby_targets():

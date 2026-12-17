@@ -11,14 +11,15 @@ something the masks already allowed. The environment silently discards
 anything else, so that constraint is what keeps a bad answer cheap.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 
 from llm_harness.perception import DIRECTIONS, STYLES, Option
 
 STAY = {"Move": {"Direction": 4}}
 
 # Price indices are 0-based and map to gold = index + 1.
-DEFAULT_SELL_PRICES = (9, 49, 98)  # 10g, 50g, 99g
+# Mostly low prices: agents start with 1 gold.
+DEFAULT_SELL_PRICES = tuple(gold - 1 for gold in (1, 2, 3, 4, 5, 8, 10, 12, 20, 35, 60, 99))
 DEFAULT_GIVE_GOLD_PRICES = (0,)  # 1g
 
 # Heads in the order the prompt and the questions list them.
@@ -30,6 +31,8 @@ def options_from_masks(
 	*,
 	targets: Sequence[int] | None = None,
 	market_rows: Sequence[int] | None = None,
+	item_kinds: Mapping[int, Hashable] | None = None,
+	listing_kinds: Mapping[int, Hashable] | None = None,
 	max_targets: int = 8,
 	max_give_items: int = 3,
 	max_give_targets: int = 3,
@@ -43,14 +46,18 @@ def options_from_masks(
 	``targets`` and ``market_rows`` are row indices ordered by preference
 	(nearest entity, cheapest listing). Without them the raw mask order is
 	used, which is arbitrary and may truncate the useful options.
+
+	``item_kinds`` and ``listing_kinds`` map an inventory slot or market row to
+	what it holds; of the rows that hold the same thing only the first legal one
+	is offered, so identical items do not crowd others out of the capped menu.
 	"""
 	options = _move_options(masks)
 	options += _attack_options(masks, targets, max_targets)
-	options += _use_options(masks)
-	options += _destroy_options(masks)
-	options += _sell_options(masks, max_sell_items, sell_prices)
-	options += _buy_options(masks, market_rows, max_buy)
-	options += _give_options(masks, targets, max_give_items, max_give_targets)
+	options += _use_options(masks, item_kinds)
+	options += _destroy_options(masks, item_kinds)
+	options += _sell_options(masks, max_sell_items, sell_prices, item_kinds)
+	options += _buy_options(masks, market_rows, max_buy, listing_kinds)
+	options += _give_options(masks, targets, max_give_items, max_give_targets, item_kinds)
 	options += _give_gold_options(masks, targets, max_give_targets, give_gold_prices)
 	return tuple(options)
 
@@ -80,34 +87,34 @@ def _attack_options(masks, targets, max_targets) -> list[Option]:
 	]
 
 
-def _use_options(masks) -> list[Option]:
+def _use_options(masks, item_kinds) -> list[Option]:
 	use = masks.get("Use", {}).get("InventoryItem")
 	if use is None:
 		return []
+	slots = range(len(use) - 1)
 	return [
 		Option(f"use:{slot}", "Use", {"InventoryItem": slot})
-		for slot, allowed in enumerate(use[:-1])
-		if allowed
+		for slot in _allowed_rows(slots, use, len(use), item_kinds)
 	]
 
 
-def _destroy_options(masks) -> list[Option]:
+def _destroy_options(masks, item_kinds) -> list[Option]:
 	destroy = masks.get("Destroy", {}).get("InventoryItem")
 	if destroy is None:
 		return []
+	slots = range(len(destroy) - 1)
 	return [
 		Option(f"destroy:{slot}", "Destroy", {"InventoryItem": slot})
-		for slot, allowed in enumerate(destroy[:-1])
-		if allowed
+		for slot in _allowed_rows(slots, destroy, len(destroy), item_kinds)
 	]
 
 
-def _sell_options(masks, max_sell_items, sell_prices) -> list[Option]:
+def _sell_options(masks, max_sell_items, sell_prices, item_kinds) -> list[Option]:
 	sell = masks.get("Sell")
 	if sell is None:
 		return []
 	slots = _allowed_rows(
-		range(len(sell["InventoryItem"]) - 1), sell["InventoryItem"], max_sell_items
+		range(len(sell["InventoryItem"]) - 1), sell["InventoryItem"], max_sell_items, item_kinds
 	)
 	prices = [price for price in sell_prices if 0 <= price < len(sell.get("Price", ()))]
 	return [
@@ -117,23 +124,23 @@ def _sell_options(masks, max_sell_items, sell_prices) -> list[Option]:
 	]
 
 
-def _buy_options(masks, market_rows, max_buy) -> list[Option]:
+def _buy_options(masks, market_rows, max_buy, listing_kinds) -> list[Option]:
 	buy = masks.get("Buy", {}).get("MarketItem")
 	if buy is None:
 		return []
 	order = market_rows if market_rows is not None else range(len(buy) - 1)
 	return [
 		Option(f"buy:{row}", "Buy", {"MarketItem": row})
-		for row in _allowed_rows(order, buy, max_buy)
+		for row in _allowed_rows(order, buy, max_buy, listing_kinds)
 	]
 
 
-def _give_options(masks, targets, max_give_items, max_give_targets) -> list[Option]:
+def _give_options(masks, targets, max_give_items, max_give_targets, item_kinds) -> list[Option]:
 	give = masks.get("Give")
 	if give is None:
 		return []
 	slots = _allowed_rows(
-		range(len(give["InventoryItem"]) - 1), give["InventoryItem"], max_give_items
+		range(len(give["InventoryItem"]) - 1), give["InventoryItem"], max_give_items, item_kinds
 	)
 	give_targets = _allowed_rows(
 		targets if targets is not None else range(len(give["Target"]) - 1),
@@ -164,11 +171,21 @@ def _give_gold_options(masks, targets, max_give_targets, give_gold_prices) -> li
 	]
 
 
-def _allowed_rows(rows: Iterable[int], mask: Sequence[int], limit: int) -> list[int]:
-	"""First ``limit`` rows that are in range and allowed by the mask."""
-	chosen = []
+def _allowed_rows(
+	rows: Iterable[int],
+	mask: Sequence[int],
+	limit: int,
+	kinds: Mapping[int, Hashable] | None = None,
+) -> list[int]:
+	"""First ``limit`` rows that are in range and allowed by the mask, skipping a row
+	whose kind (from ``kinds``) an earlier chosen row already has."""
+	chosen, seen = [], set()
 	for row in rows:
 		if 0 <= row < len(mask) and mask[row]:
+			kind = (kinds or {}).get(row, ("row", row))
+			if kind in seen:
+				continue
+			seen.add(kind)
 			chosen.append(int(row))
 			if len(chosen) >= limit:
 				break

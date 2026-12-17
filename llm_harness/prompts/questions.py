@@ -11,7 +11,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from llm_harness.perception import Snapshot
-from llm_harness.plans import PLAN_QUESTION, Plan, plan_question
+from llm_harness.plans import Plan, plan_questions
 from llm_harness.prompts.context import PromptContext
 from llm_harness.questions import build_questions
 
@@ -27,13 +27,13 @@ class QuestionBuilder(Protocol):
 
 
 class PlanQuestionBuilder:
-	"""The current plan-choice question, with the full plan descriptions."""
+	"""The plan-choice question with the full plan descriptions, plus trade follow-ups."""
 
 	def build(
 		self, menu: tuple[Plan, ...], context: PromptContext, snapshot: Snapshot | None = None
 	) -> dict[str, dict]:
-		"""Return the single plan question for ``menu``."""
-		return {PLAN_QUESTION: plan_question(menu)}
+		"""Return the plan question for ``menu`` and its trade follow-up questions."""
+		return plan_questions(menu)
 
 
 class ActionQuestionBuilder:

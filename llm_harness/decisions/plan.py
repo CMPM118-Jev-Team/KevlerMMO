@@ -15,7 +15,7 @@ from llm_harness.decisions.base import (
 	DecisionRequest,
 )
 from llm_harness.perception import Snapshot
-from llm_harness.plans import PLAN_QUESTION, WAIT, plans
+from llm_harness.plans import PLAN_QUESTION, WAIT, plans, resolve_plan
 from llm_harness.runner import Step, next_step
 from llm_harness.systemone import Response
 
@@ -114,11 +114,16 @@ class PlanStrategy:
 		response: Response,
 		questions: dict[str, dict],
 	) -> Decision:
-		"""Record the chosen plan and act on the first step of it."""
-		choice = response.choice(PLAN_QUESTION)
-		chosen = questions[PLAN_QUESTION]["criteria"]
+		"""Record the chosen plan, put together from the plan answer and any trade
+		follow-ups, and act on the first step of it."""
+		answers = {name: response.choice(name) for name in questions}
+		choice = resolve_plan(answers, request.menu)
+		descs = {
+			**questions[PLAN_QUESTION]["criteria"],
+			**{p.plan_id: p.desc for p in request.menu},
+		}
 		confidence = response.confidence(PLAN_QUESTION)
-		if choice not in chosen:
+		if choice is None:
 			state.plan_id, state.note = None, "your last answer was not one of the plans"
 			action = fallback(snapshot.options)
 			return Decision(
@@ -126,10 +131,10 @@ class PlanStrategy:
 				"model",
 				option_id_for(action, snapshot.options),
 				confidence=confidence,
-				error=f"answer {choice!r} is not one of the offered plans",
+				error=f"answers {answers!r} are not one of the offered plans",
 				trigger=request.trigger,
 			)
-		state.plan_id, state.plan_desc, state.since = choice, chosen.get(choice), snapshot.tick
+		state.plan_id, state.plan_desc, state.since = choice, descs.get(choice), snapshot.tick
 		decision = self.follow(snapshot, state, source="model")
 		decision.trigger = request.trigger
 		decision.confidence = confidence

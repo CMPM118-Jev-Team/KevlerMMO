@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from llm_harness.perception import Snapshot
+from llm_harness.perception import Snapshot, without_legal
 from llm_harness.prompts.context import PromptContext
 from llm_harness.prompts.questions import (
 	ActionQuestionBuilder,
@@ -68,6 +68,9 @@ class PromptStrategy:
 		for enricher in self.enrichers:
 			enricher.enrich(context, snapshot)
 		state = self.state_renderer.render(context)
+		if kind == "plan":
+			# The plan question already lists every option; keep context.facts intact.
+			state = without_legal(state)
 		if trigger is not None:
 			state["plan"] = {"asked_because": trigger, "current": current_plan_desc}
 		builder = self.question_builders.get(kind)

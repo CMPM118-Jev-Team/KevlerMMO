@@ -14,6 +14,7 @@ questions point at (``you.health``, ``legal.move``, ``task.text``).
 ``render_prompt`` is the same information as prose, for humans reading a log.
 """
 
+from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
 
 from llm_harness import constants as C
@@ -108,18 +109,30 @@ class Entity:
 
 @dataclass(frozen=True)
 class Item:
-	"""One inventory slot."""
+	"""One inventory slot. ``listed_price`` is what it is for sale at, 0 when not listed."""
 
 	slot: int
 	type_id: int
 	level: int
 	quantity: int
 	equipped: bool
+	listed_price: int = 0
 
 	@property
 	def name(self) -> str:
 		"""Human-readable item type."""
 		return ITEM_NAMES.get(self.type_id, f"item{self.type_id}")
+
+
+@dataclass(frozen=True)
+class Sale:
+	"""How the agent's finished listings of one item at one price went."""
+
+	type_id: int
+	level: int
+	price: int
+	sold: int
+	unsold: int
 
 
 @dataclass(frozen=True)
@@ -167,6 +180,7 @@ class Snapshot:
 	market: tuple[Listing, ...]
 	options: tuple[Option, ...]
 	history: tuple[str, ...] = ()
+	sales: tuple[Sale, ...] = ()
 	held_style: str = "melee"  # the held weapon's attack style; melee for bare hands or a tool
 
 
@@ -194,6 +208,8 @@ def describe_entity(entity: Entity) -> str:
 def describe_item(item: Item) -> str:
 	"""One line naming an inventory item."""
 	suffix = ", equipped" if item.equipped else ""
+	if item.listed_price:
+		suffix += f", listed for {item.listed_price} gold"
 	return f"{item.name} level {item.level}, quantity {item.quantity}{suffix}"
 
 
@@ -241,6 +257,8 @@ def render_inventory(inventory: tuple[Item, ...]) -> str:
 	rows = []
 	for item in inventory:
 		suffix = " (equipped)" if item.equipped else ""
+		if item.listed_price:
+			suffix += f" (listed for {item.listed_price}g)"
 		rows.append(f"[{item.slot}] {item.name} lvl={item.level} qty={item.quantity}{suffix}")
 	return "\n".join(rows)
 
@@ -300,22 +318,46 @@ Legal actions (one per head per tick):
 Respond with JSON only: {{"actions": ["<option id>", ...]}}. Use [] to stay put."""
 
 
+def is_full_product(rows: Iterable[Sequence[Hashable]]) -> bool:
+	"""True when ``rows`` are the distinct Cartesian product of their columns."""
+	rows = [tuple(row) for row in rows]
+	if not rows:
+		return False
+	columns = len(rows[0])
+	if any(len(row) != columns for row in rows) or len(set(rows)) != len(rows):
+		return False
+	combinations = 1
+	for index in range(columns):
+		combinations *= len({row[index] for row in rows})
+	return combinations == len(rows)
+
+
+def _require_product(head: str, group: Sequence[Option]) -> None:
+	"""Reject a factored group that does not offer every combination of its parts."""
+	if not is_full_product(option.option_id.split(":")[1:] for option in group):
+		raise ValueError(f"{head} options must cover the full product of their parts")
+
+
 def legal_view(options: tuple[Option, ...]) -> dict:
 	"""The legal menu, grouped the way the questions ask about it.
 
 	One representation feeds both ``to_state`` and ``llm_harness.questions``,
 	so the state the model reads and the criteria it answers cannot drift.
-	Empty groups are omitted: a question is only asked when it has options.
+	Attack, sell, give and give-gold are full products of independent details,
+	so they are listed as their target/slot/price/style values rather than every
+	combination; a non-product menu raises because the questions cannot express
+	it. Empty groups are omitted: a question is only asked when it has options.
 	"""
-	view: dict[str, list] = {}
+	view: dict[str, object] = {}
 	move = [option.option_id.split(":")[1] for option in options if option.head == "Move"]
 	if move:
 		view["move"] = move
 
-	attacks = [option.option_id.split(":")[1:] for option in options if option.head == "Attack"]
-	targets = sorted({int(target) for target, _style in attacks})
-	styles = sorted({style for _target, style in attacks})
-	if targets:
+	attacks = [option for option in options if option.head == "Attack"]
+	if attacks:
+		_require_product("attack", attacks)
+		targets = sorted({option.args["Target"] for option in attacks})
+		styles = sorted({option.option_id.split(":")[2] for option in attacks})
 		view["attack_targets"] = targets
 		view["attack_styles"] = styles
 
@@ -327,35 +369,40 @@ def legal_view(options: tuple[Option, ...]) -> dict:
 	if destroy:
 		view["destroy"] = destroy
 
-	sell = [
-		{"slot": option.args["InventoryItem"], "gold": int(option.option_id.split(":")[2])}
-		for option in options
-		if option.head == "Sell"
-	]
+	sell = [option for option in options if option.head == "Sell"]
 	if sell:
-		view["sell"] = sell
+		_require_product("sell", sell)
+		view["sell"] = {
+			"slots": sorted({option.args["InventoryItem"] for option in sell}),
+			"gold": sorted({int(option.option_id.split(":")[2]) for option in sell}),
+		}
 
 	buy = [option.args["MarketItem"] for option in options if option.head == "Buy"]
 	if buy:
 		view["buy"] = buy
 
-	give = [
-		{"slot": option.args["InventoryItem"], "target": option.args["Target"]}
-		for option in options
-		if option.head == "Give"
-	]
+	give = [option for option in options if option.head == "Give"]
 	if give:
-		view["give"] = give
+		_require_product("give", give)
+		view["give"] = {
+			"slots": sorted({option.args["InventoryItem"] for option in give}),
+			"targets": sorted({option.args["Target"] for option in give}),
+		}
 
-	give_gold = [
-		{"target": option.args["Target"], "gold": int(option.option_id.split(":")[2])}
-		for option in options
-		if option.head == "GiveGold"
-	]
+	give_gold = [option for option in options if option.head == "GiveGold"]
 	if give_gold:
-		view["give_gold"] = give_gold
+		_require_product("give_gold", give_gold)
+		view["give_gold"] = {
+			"targets": sorted({option.args["Target"] for option in give_gold}),
+			"gold": sorted({int(option.option_id.split(":")[2]) for option in give_gold}),
+		}
 
 	return view
+
+
+def without_legal(state: dict) -> dict:
+	"""Return a shallow copy of ``state`` without the ``legal`` action menu."""
+	return {key: value for key, value in state.items() if key != "legal"}
 
 
 def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
@@ -391,6 +438,7 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 		"entities": [entity_state(entity) for entity in snapshot.entities[:entity_limit]],
 		"inventory": [item_state(item) for item in snapshot.inventory],
 		"market": [listing_state(listing) for listing in snapshot.market],
+		"your_sales": [sale_state(sale) for sale in snapshot.sales],
 		"legal": legal_view(snapshot.options),
 		"history": list(snapshot.history[-8:]),
 	}
@@ -411,13 +459,27 @@ def entity_state(entity: Entity) -> dict:
 
 
 def item_state(item: Item) -> dict:
-	"""The JSON shape of one inventory item, shared by ``to_state`` and ``frame``."""
+	"""The JSON shape of one inventory item, shared by ``to_state`` and ``frame``.
+	``listed_for`` is there only while the item is on the market."""
+	listed = {"listed_for": item.listed_price} if item.listed_price else {}
 	return {
 		"slot": item.slot,
 		"item": item.name,
 		"level": item.level,
 		"quantity": item.quantity,
 		"equipped": item.equipped,
+		**listed,
+	}
+
+
+def sale_state(sale: Sale) -> dict:
+	"""The JSON shape of one row of the sales record."""
+	return {
+		"item": ITEM_NAMES.get(sale.type_id, f"item{sale.type_id}"),
+		"level": sale.level,
+		"price": sale.price,
+		"sold": sale.sold,
+		"unsold": sale.unsold,
 	}
 
 

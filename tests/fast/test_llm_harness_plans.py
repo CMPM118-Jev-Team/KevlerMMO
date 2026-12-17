@@ -2,7 +2,7 @@ from llm_harness_fixtures import MOVES, make_tiles, npc, quiet
 
 from llm_harness.constants import FISH, FOLIAGE, ORE, STONE, WATER
 from llm_harness.perception import Entity, Item, Listing, Option, describe_entity
-from llm_harness.plans import plan_question, plans
+from llm_harness.plans import plan_questions, plans, resolve_plan
 
 
 def by_id(snapshot) -> dict:
@@ -96,7 +96,7 @@ def test_market_give_and_destroy_options_become_one_tick_plans():
 		)
 	)
 	spear, player = "spear level 1, quantity 1", describe_entity(friend)
-	assert got["sell:0:10"].desc == f"Sell the {spear} for 10 gold"
+	assert got["sell:0:10"].desc == f"List the {spear} for sale at 10 gold"
 	assert got["buy:4"].desc == "Buy the ration level 2 for 6 gold"
 	assert got["give:0:3"].desc == f"Give the {spear} to the {player}"
 	assert got["give_gold:3:1"].desc == f"Give 1 gold to the {player}"
@@ -104,10 +104,82 @@ def test_market_give_and_destroy_options_become_one_tick_plans():
 	assert {p.kind for p in got.values()} == {"trade"}
 
 
+def test_trades_of_one_type_are_one_entry_with_follow_up_questions():
+	sells = tuple(Option(f"sell:{s}:10", "Sell", {"InventoryItem": s, "Price": 9}) for s in (0, 1))
+	options = (*sells, Option("buy:4", "Buy", {"MarketItem": 4}))
+	inventory = (Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False))
+	menu = plans(quiet(inventory=inventory, market=(Listing(4, 16, 2, 6),), options=options))
+	questions = plan_questions(menu)
+	assert set(questions) == {"plan", "sell_item"}  # one price, so no price question
+	criteria = questions["plan"]["criteria"]
+	assert criteria["sell"] == (
+		"List an item for sale (it sells only if someone buys it within 3 ticks); "
+		"the details are asked separately"
+	)
+	assert criteria["buy:4"] == "Buy the ration level 2 for 6 gold"  # the only buy stays whole
+	assert questions["sell_item"]["criteria"] == {
+		"0": "ration level 1, quantity 1",
+		"1": "spear level 1, quantity 1",
+	}
+	assert resolve_plan({"plan": "sell", "sell_item": "1"}, menu) == "sell:1:10"
+	assert resolve_plan({"plan": "buy:4"}, menu) == "buy:4"
+	assert resolve_plan({"plan": "stay"}, menu) == "stay"
+	assert resolve_plan({"plan": "sell", "sell_item": "7"}, menu) is None
+	assert resolve_plan({"plan": "fly"}, menu) is None
+
+
+def test_sell_price_follow_up_explains_the_one_gold_floor():
+	options = tuple(
+		Option(f"sell:0:{gold}", "Sell", {"InventoryItem": 0, "Price": gold - 1}) for gold in (1, 2)
+	)
+	menu = plans(quiet(inventory=(Item(0, 16, 1, 1, False),), options=options))
+	questions = plan_questions(menu)
+
+	assert set(questions) == {"plan", "sell_price"}
+	text = questions["sell_price"]["instructions"]
+	assert "unsold at a price above 1 gold" in text
+	assert "unsold at 1 gold" in text
+
+
+def test_asymmetric_trade_options_stay_individual_plans():
+	options = tuple(
+		Option(f"sell:{slot}:{gold}", "Sell", {"InventoryItem": slot, "Price": gold - 1})
+		for slot, gold in ((0, 1), (0, 2), (1, 2))
+	)
+	inventory = (Item(0, 16, 1, 1, False), Item(1, 16, 1, 1, False))
+	menu = plans(quiet(inventory=inventory, options=options))
+	questions = plan_questions(menu)
+
+	assert set(questions) == {"plan"}
+	assert "sell" not in questions["plan"]["criteria"]
+	assert {"sell:0:1", "sell:0:2", "sell:1:2"} <= set(questions["plan"]["criteria"])
+	assert resolve_plan({"plan": "sell:1:2"}, menu) == "sell:1:2"
+	assert resolve_plan({"plan": "sell"}, menu) is None
+
+
+def test_every_cartesian_sell_answer_pair_resolves():
+	options = tuple(
+		Option(f"sell:{slot}:{gold}", "Sell", {"InventoryItem": slot, "Price": gold - 1})
+		for slot in (0, 1)
+		for gold in (1, 2)
+	)
+	inventory = (Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False))
+	menu = plans(quiet(inventory=inventory, options=options))
+
+	assert set(plan_questions(menu)) == {"plan", "sell_item", "sell_price"}
+	for slot in ("0", "1"):
+		for gold in ("1", "2"):
+			answers = {"plan": "sell", "sell_item": slot, "sell_price": gold}
+			assert resolve_plan(answers, menu) == f"sell:{slot}:{gold}"
+
+
 def test_the_plan_question_offers_every_plan_and_waiting():
-	question = plan_question(plans(quiet(tiles=make_tiles({(0, -2): WATER}))))
+	questions = plan_questions(plans(quiet(tiles=make_tiles({(0, -2): WATER}))))
+	assert set(questions) == {"plan"}  # no trades, no follow-ups
+	question = questions["plan"]
 	assert question["type"] == "choice"
 	assert "drop by 5 every tick" in question["instructions"]
+	assert "`task.complete` is true the task gives no more reward" in question["instructions"]
 	assert question["criteria"] == {
 		"drink": "Drink at water, refilling water to 100: 1 step, offset (+0,-1)",
 		"stay": "Wait here until something changes",

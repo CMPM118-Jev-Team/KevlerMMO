@@ -30,11 +30,6 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
 
 - `policies/yaofeng_200M.pt` unpickles `agent_zoo.yaofeng.policy`, deleted in
   3725370. Restore a loader module or shim it before `evaluate.py`. (2026-12-15)
-- `scripts/play_systemone.py` drops the `_info` dict, so the state the model
-  sees has `--task-text` (default `Eat 3 food.`) and progress 0 instead of the
-  real task. JSONL `reward` is now real; the state's is not. Any benchmark from
-  those logs is invalid until task text, progress and reward reach `snapshot()`.
-  (2026-12-15)
 - `curriculum_with_embedding.pkl`, `*.metadata.pkl`, `runs/`, `.coverage` and
   `coverage.xml` are generated. Never hand-edit them.
 - `maps/` terrain is cached; `MAP_FORCE_GENERATION = False` means a missing map
@@ -43,14 +38,17 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
   stay in `adapter.py`, `combat.py` and `env.py`, which keeps fast tests offline.
 - Jev `plan` control costs roughly 13k calls per 1024-tick episode; `direct` is
   about 10x that. Set a spend cap before a benchmark run. (2026-12-15)
+- nmmo executes Buy (priority 20) before Sell (priority 70), so a listing cannot
+  be bought on the tick it is posted. `_market_history` consumes Event rows
+  incrementally per realm, resetting when the table's id allocator changes, and
+  `_sales` matches a buy to the latest listing of its item id only when seller,
+  type, level, quantity, price and tick window agree. (2026-12-16)
 
 ## In flight
 
 - (2026-12-15) Fine-tuning Kev-0.8B to beat Jev in Neural MMO: plan-level first,
   then direct control distilled from yaofeng plus DAgger. Blocked on decisions
   about the benchmark, Jev budget, harness permission and the parity target.
-- (2026-12-15) The benchmark is not honest yet: task text is hardcoded and
-  progress and reward never reach the state. Fix that before any comparison.
 - (2026-12-15) yaofeng_200M measured once: 4 PvE episodes, seed 1, weighted
   score 32.28, mean task progress 0.285, mean length 600/1024. Preliminary;
   remeasure over 32 episodes before claiming parity.
