@@ -50,7 +50,7 @@ BINARY_EXT = {
 	".pdf",
 }
 LARGE_SKIP = 200_000
-TIER1_CAP = 15
+TIER1_CAP = 24
 _GENERIC_NAMES = {"main", "run", "get", "set", "init", "test", "setup"}
 _NOISY_EXT = {".pt", ".csv", ".xml", ".log", ".tmp"}
 _NOISY_PREFIXES = ("node_modules/", ".git/")
@@ -108,64 +108,99 @@ def _tier0(git_dir: str, added: list[str]) -> list[str]:
 
 def _resolve_import(module_path: str, all_files: set[str]) -> str | None:
 	"""Resolve a dotted import path to an in-repo .py file path."""
-	parts = module_path.replace(".", "/").split("/")
-	for candidate in (
-		os.path.join(*parts) + ".py",
-		os.path.join(*parts, "__init__.py"),
-	):
+	prefix = module_path.replace(".", "/")
+	for candidate in (f"{prefix}.py", f"{prefix}/__init__.py"):
 		if candidate in all_files:
 			return candidate
 	return None
 
 
-def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
-	"""Deterministic neighbor candidates: imports, tests, and callers."""
-	all_set = set(all_files)
-	candidates: list[str] = []
+def _file_neighbors(
+	git_dir: str,
+	path: str,
+	added_set: set[str],
+	all_set: set[str],
+	dir_siblings: dict[str, list[str]],
+) -> list[str]:
+	"""Collect deterministic neighbor candidates for one changed Python file."""
+	full = os.path.join(git_dir, path)
+	if not os.path.isfile(full):
+		return []
+	with open(full, encoding="utf-8", errors="replace") as fh:
+		source = fh.read()
+	found: list[str] = []
 	seen: set[str] = set()
 
-	def add(path: str) -> None:
-		if len(candidates) >= TIER1_CAP:
-			return
-		if path not in seen and path not in added and path in all_set:
-			seen.add(path)
-			candidates.append(path)
+	def add(candidate: str) -> None:
+		norm = candidate.replace("\\", "/")
+		if norm not in seen and norm not in added_set and norm in all_set:
+			seen.add(norm)
+			found.append(norm)
 
-	for path in added:
-		if len(candidates) >= TIER1_CAP:
+	for m in _IMPORT_RE.finditer(source):
+		resolved = _resolve_import(m.group(1), all_set)
+		if resolved:
+			add(resolved)
+	parent = path.rsplit("/", 1)[0] if "/" in path else ""
+	if parent and not parent.startswith("tests"):
+		for sibling in dir_siblings.get(parent, ()):
+			add(sibling)
+	stem = os.path.splitext(os.path.basename(path))[0]
+	for match in globmod.glob(
+		os.path.join(git_dir, "tests", "**", f"test_{stem}*.py"),
+		recursive=True,
+	):
+		add(os.path.relpath(match, git_dir))
+	for m in _TOPDEF_RE.finditer(source):
+		name = m.group(1)
+		if name.startswith("_") or len(name) <= 3 or name in _GENERIC_NAMES:
+			continue
+		try:
+			hits = _git(git_dir, "grep", "-l", "-w", "--full-name", name)
+		except (subprocess.CalledProcessError, OSError):
+			continue
+		for hit in hits.strip().splitlines():
+			if hit and not _is_binary(hit):
+				add(hit)
+	return found
+
+
+def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
+	"""Deterministic neighbor candidates: imports, siblings, tests, and callers.
+
+	Interleaves neighbors round-robin across changed files so early files in a
+	large PR do not starve callers or sibling modules of later files.
+	"""
+	all_set = set(all_files)
+	added_set = set(added)
+	dir_siblings: dict[str, list[str]] = {}
+	for f in all_files:
+		if f.endswith(".py") and "/" in f:
+			parent = f.rsplit("/", 1)[0]
+			dir_siblings.setdefault(parent, []).append(f)
+
+	queues = [
+		_file_neighbors(git_dir, path, added_set, all_set, dir_siblings)
+		for path in added
+		if path.endswith(".py")
+	]
+	candidates: list[str] = []
+	seen: set[str] = set()
+	idx = 0
+	while len(candidates) < TIER1_CAP:
+		progressed = False
+		for queue in queues:
+			if idx < len(queue):
+				progressed = True
+				path = queue[idx]
+				if path not in seen:
+					seen.add(path)
+					candidates.append(path)
+					if len(candidates) >= TIER1_CAP:
+						break
+		if not progressed:
 			break
-		if not path.endswith(".py"):
-			continue
-		full = os.path.join(git_dir, path)
-		if not os.path.isfile(full):
-			continue
-		with open(full, encoding="utf-8", errors="replace") as fh:
-			source = fh.read()
-		for m in _IMPORT_RE.finditer(source):
-			resolved = _resolve_import(m.group(1), all_set)
-			if resolved:
-				add(resolved)
-		stem = os.path.splitext(os.path.basename(path))[0]
-		for match in globmod.glob(
-			os.path.join(git_dir, "tests", "**", f"test_{stem}*.py"),
-			recursive=True,
-		):
-			add(os.path.relpath(match, git_dir))
-		for m in _TOPDEF_RE.finditer(source):
-			if len(candidates) >= TIER1_CAP:
-				break
-			name = m.group(1)
-			if name.startswith("_") or len(name) <= 3 or name in _GENERIC_NAMES:
-				continue
-			try:
-				hits = _git(git_dir, "grep", "-l", "-w", "--full-name", name)
-			except (subprocess.CalledProcessError, OSError):
-				continue
-			for hit in hits.strip().splitlines():
-				if hit and not _is_binary(hit):
-					add(hit)
-				if len(candidates) >= TIER1_CAP:
-					break
+		idx += 1
 	return candidates
 
 
@@ -223,7 +258,8 @@ def _validated_path(
 	rel = os.path.normpath(path)
 	if rel == ".." or rel.startswith(".." + os.sep):
 		return None
-	if rel not in tier0 and allowlist is not None and rel not in allowlist:
+	rel_posix = rel.replace("\\", "/")
+	if rel_posix not in tier0 and allowlist is not None and rel_posix not in allowlist:
 		return None
 	root = os.path.realpath(git_dir)
 	full = os.path.realpath(os.path.join(root, rel))

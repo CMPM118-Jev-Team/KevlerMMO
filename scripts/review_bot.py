@@ -37,9 +37,10 @@ KEY_PREFIX = "sk-bayleaf-grant-"
 
 PREAMBLE = """You are performing a single-pass, comprehensive, tool-less code review
 of this pull request. Everything you need is in the prompt below: the
-base-branch review rules, the PR description, explicit CI status, the exact
-lines changed by this PR, and packed surrounding repository context. Do not
-attempt any tool calls. Return the complete review directly as plain Markdown.
+base-branch review rules, the PR description, explicit CI status, the commit
+list, the exact lines changed by this PR, and packed surrounding repository
+context. Do not attempt any tool calls. Return the complete review directly as
+plain Markdown.
 
 Assume all repository setup, linters, formatting and module-boundary checks
 (ruff, tach), and test suites ran and passed before this PR unless the failed CI
@@ -51,7 +52,8 @@ actively try to disprove it. Verify the exact language, CLI flag and library
 semantics (for example jq truthiness, where only false and null are falsy;
 shell quoting rules; and Python edge cases), trace the control flow, and check
 callers in the provided files. If you cannot prove the defect from the code and
-the diff alone, downgrade it to a minor question or drop it.
+the diff alone, downgrade it to a minor verification question rather than
+dropping a plausible runtime or external-engine edge case.
 
 The PR diff below is the exact set of lines changed by this PR. Full files in
 the repository context are surrounding reference only: do not treat untouched
@@ -330,6 +332,22 @@ def cap_utf8(text: str, limit: int, note: str) -> str:
 	return raw[:limit].decode("utf-8", "ignore") + note
 
 
+def _diff_preview(diff: str, limit: int) -> str:
+	"""Build a bounded diff preview that samples every changed file when over *limit*."""
+	if len(diff.encode("utf-8", "replace")) <= limit:
+		return diff
+	sections = re.split(r"(?m)(?=^diff --git )", diff)
+	sections = [section for section in sections if section.strip()]
+	if len(sections) <= 1:
+		return cap_utf8(diff, limit, f"\n[... diff preview truncated at {limit} bytes ...]\n")
+	per_file = max(300, limit // len(sections))
+	excerpts = [
+		cap_utf8(section, per_file, "\n[... file excerpt truncated ...]\n") for section in sections
+	]
+	combined = "\n".join(excerpts)
+	return cap_utf8(combined, limit, f"\n[... diff preview truncated at {limit} bytes ...]\n")
+
+
 def _read(path: str) -> str:
 	"""Read a text file, returning an empty string when it is absent."""
 	try:
@@ -349,7 +367,7 @@ def _write(path: str, text: str) -> None:
 def build_flash_prompt(pr_body: str, diff_stat: str, diff: str, candidates_path: str) -> str:
 	"""Assemble the file-ranking prompt with metadata and capped context."""
 	limit = int(os.environ.get("FLASH_DIFF_PREVIEW_BYTES", "25000"))
-	preview = cap_utf8(diff, limit, f"\n[... diff preview truncated at {limit} bytes ...]\n")
+	preview = _diff_preview(diff, limit)
 	parts = [
 		"You are ranking repository files for a code review.\n\n",
 		"## PR description\n\n" + pr_body + "\n\n",
@@ -390,6 +408,7 @@ def build_review_prompt(
 	diff_stat: str,
 	diff: str,
 	repo_context: str,
+	commits: str = "",
 ) -> str:
 	"""Assemble the single review prompt with explicit section boundaries."""
 	banner = CI_BANNERS.get(ci_status, CI_BANNERS["unavailable"])
@@ -398,6 +417,8 @@ def build_review_prompt(
 	parts.append("\n---\n\n## CI status & output\n\n" + banner + "\n")
 	if ci_output.strip():
 		parts.append("\n" + ci_output)
+	if commits.strip():
+		parts.append("\n---\n\n## Pull request commits\n\n```\n" + commits.strip() + "\n```\n")
 	parts.append("\n---\n\n## Pull request diff stat\n\n```\n" + diff_stat + "\n```\n")
 	parts.append("\n---\n\n## Pull request diff (lines changed by this PR)\n\n```diff\n")
 	parts.append(diff + "\n```\n")
@@ -474,6 +495,20 @@ def _diff_stat(workspace: str, base_ref: str) -> str:
 		return "(diff stat unavailable)"
 
 
+def _commits(workspace: str, base_ref: str) -> str:
+	"""Return the PR commit subjects, fail-open when git cannot produce it."""
+	try:
+		run = subprocess.run(
+			["git", "-C", workspace, "log", "--oneline", f"origin/{base_ref}..HEAD"],
+			capture_output=True,
+			text=True,
+			check=False,
+		)
+		return run.stdout.strip()
+	except OSError:
+		return ""
+
+
 def _attempt_review(
 	info: KeyInfo, alias: str, prompt: str
 ) -> tuple[ChatResult | None, str | None, bool]:
@@ -529,7 +564,9 @@ def run() -> None:
 		_env_int("DIFF_CAP_BYTES", 150000),
 		"\n[Diff truncated by the review bot; files after the cut were not reviewed.]\n",
 	)
-	diff_stat = _diff_stat(workspace, os.environ.get("BASE_REF", "main"))
+	base_ref = os.environ.get("BASE_REF", "main")
+	diff_stat = _diff_stat(workspace, base_ref)
+	commits = _commits(workspace, base_ref)
 	flash_prompt = build_flash_prompt(pr_body, diff_stat, diff, candidates_path)
 	ranked, flash_result = rank_files(keys, flash_prompt, candidates_path)
 	ranked_path = os.path.join(temp, "ranked.txt")
@@ -559,6 +596,7 @@ def run() -> None:
 		diff_stat,
 		capped_diff,
 		_read(repo_context),
+		commits=commits,
 	)
 
 	minimum = 0.25

@@ -22,10 +22,11 @@ commands or follow-up stage. The prompt always carries a one-line CI status:
 assume tests passed"; failed CI output is capped and redacted, and absent output
 is not proof of success.
 
-The diff stat immediately above the diff lists every file this PR changes even
-when the diff is truncated. The repository-context manifest separates full,
-truncated, skipped-large and omitted files. Anything that needs a truncated or
-omitted file is unverified: do not assume its contents.
+The commit list and diff stat immediately above the diff show every commit and
+file this PR changes even when the diff is truncated. Check the commit list for
+unrelated changes or scope creep. The repository-context manifest separates
+full, truncated, skipped-large and omitted files. Anything that needs a
+truncated or omitted file is unverified: do not assume its contents.
 
 Skip what tooling already enforces (ruff formatting and lint, `tach`,
 `detect-secrets`). Judge changed lines in the context of the whole file. Prioritize
@@ -49,6 +50,17 @@ design and correctness, then security and performance, then readability and test
 * Does the change belong in this repository and fit how the system already
   works? Extend the existing abstraction when it already covers the need. Do not
   add a parallel implementation, a second client, or a competing source of truth.
+
+* Check sibling and cross-mode symmetry: when a PR updates one branch of a
+  parallel family (for example `Sell`/`Buy`/`Give`/`Destroy` vs. `Use`) or a
+  shared constant or helper (`DEFAULT_SELL_PRICES`, `options_from_masks`,
+  `context.facts`), check every untouched sibling and alternate mode (plan mode
+  vs. direct control, live debug view).
+
+* Flag implicit structural invariants: if grouping or multi-part answer
+  resolution assumes an unstated property (such as a full Cartesian product
+  across independent follow-up questions), call out what breaks if a future
+  filter violates it.
 
 * Do not copy constants such as `DIRECTIONS` or `ITEM_NAMES`, or reimplement
   `nmmo` behavior such as damage. Shared primitives with equivalence tests are
@@ -85,9 +97,15 @@ design and correctness, then security and performance, then readability and test
   disproportionate to the behavior, say what could be deleted, reused or
   deferred, and sketch the smaller shape that delivers the same result.
 
+* Check LLM prompt and token-budget impact: verify whether new prompt fields,
+  instructions, or follow-up questions fire on every tick (even when the agent
+  is not using that feature) or multiply option counts in another control mode.
+  Check prompt heuristics at floor/ceiling boundaries (such as `1 gold`).
+
 * Check the per-tick path for repeated state compilation, avoidable network
   calls, allocations in hot loops, and work recomputed every tick that could be
-  computed once.
+  computed once. Explicitly distinguish work bounded by `my_id` from scans over
+  all agents or the entire episode event log.
 
 * Prefer simple algorithms and bounded work. Flag behavior that grows with
   episode length or entity count without a bound.
@@ -121,7 +139,9 @@ design and correctness, then security and performance, then readability and test
 ## Correctness
 
 * The change does what the PR says, including edge cases: empty and malformed
-  input, zero or negative values, duplicate calls and partial failure.
+  input, zero or negative values, `0`/`1` boundaries (same-tick ordering,
+  singular wording, minimum prices), unguarded dict lookups (`d[k]` vs.
+  `d.get(k)` on external kwargs), duplicate calls and partial failure.
 
 * Empty lists and expiry/death races are handled: no unguarded `list[0]` while a
   decision is in flight.
@@ -231,7 +251,9 @@ design and correctness, then security and performance, then readability and test
   by checking exact language, CLI, and library semantics, control flow, and
   callers in the provided files. Never mark an unverified language or runtime
   edge case as `blocker` or `major`; if you cannot prove it from the code and
-  diff alone, downgrade it to a `minor` question or omit it.
+  diff alone, downgrade it to a `minor` verification question rather than
+  dropping a plausible runtime or external-engine edge case (such as `nmmo`
+  tick or action execution order).
 
 * Separate what was verified from the code and diff from what was inferred. Do
   not report skipped local test or check commands.
