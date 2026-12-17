@@ -25,6 +25,8 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
 - Windows uses `.\mmo.cmd` from cmd or PowerShell; `./mmo` and the hooks assume
   a POSIX shell (Git Bash ships one). `.gitattributes` pins LF for `mmo` and
   `.githooks/`; CRLF breaks their shebangs. (2026-12-15)
+- The diff-budget gate and `./mmo budget` task were removed (2026-12-17). Keep
+  diffs small by the rule in `AGENTS.md`, not a checker.
 
 ## Traps
 
