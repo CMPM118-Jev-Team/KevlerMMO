@@ -20,6 +20,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
+from llm_harness.vision import IMAGE_KEY
+
 DEFAULT_BASE_URL = "https://api.typesafe.ai"
 DEFAULT_MODEL = "jev-latest"
 DEFAULT_TIMEOUT = 20.0
@@ -118,6 +120,11 @@ class SystemOneClient:
 		"""Evaluate every question against one shared ``state``."""
 		if not questions:
 			raise SystemOneError("questions must contain at least one question")
+		if isinstance(state, dict) and IMAGE_KEY in state:
+			raise SystemOneError(
+				"System One models take no images, but this state carries one; "
+				"use a vision backend or a text prompt strategy"
+			)
 		payload = json.dumps({"model": self.model, "state": state, "questions": questions}).encode()
 		url = f"{self.base_url}/v1/systemone"
 		headers = {

@@ -19,6 +19,12 @@ from llm_harness.perception import MAP_RADIUS, MAP_WIDTH, Entity, Snapshot
 
 # Provisional: plan step 0 measures the encoder's patch size and this follows it.
 TILE_PX = 16
+# Provisional, like TILE_PX: one token per 16 px patch plus one per row at 240x240.
+IMAGE_TOKEN_ESTIMATE = 240
+
+#: Reserved state key carrying the map image as a data URI. Image-capable clients pop it
+#: before sending; text-only clients refuse a state that has it.
+IMAGE_KEY = "_image"
 
 # (class, colour word for the legend, RGB, materials)
 CLASSES: tuple[tuple[str, str, tuple[int, int, int], tuple[int, ...]], ...] = (

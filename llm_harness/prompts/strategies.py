@@ -20,6 +20,7 @@ from llm_harness.prompts.questions import (
 from llm_harness.prompts.renderers import JsonStateRenderer, StateRenderer
 from llm_harness.prompts.sections import facts_from_snapshot
 from llm_harness.prompts.token_budget import estimate_tokens
+from llm_harness.prompts.vision_map import VisionMapEnricher
 
 
 @dataclass(frozen=True)
@@ -138,5 +139,15 @@ register(
 		"full-json",
 		JsonStateRenderer(),
 		{"plan": PlanQuestionBuilder(), "action": ActionQuestionBuilder()},
+	)
+)
+
+# The map as an image for vision models; every other fact matches full-json.
+register(
+	PromptStrategy(
+		"vision-map",
+		JsonStateRenderer(),
+		{"plan": PlanQuestionBuilder(), "action": ActionQuestionBuilder()},
+		(VisionMapEnricher(),),
 	)
 )

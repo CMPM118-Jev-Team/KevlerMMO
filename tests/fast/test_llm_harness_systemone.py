@@ -235,3 +235,14 @@ def test_unknown_status_is_not_retried():
 	assert caught.value.status == 401
 	assert "invalid key" in str(caught.value)
 	assert len(transport.calls) == 1
+
+
+def test_a_state_with_an_image_is_refused_before_any_call():
+	from llm_harness.vision import IMAGE_KEY
+
+	transport = FakeTransport()
+
+	with pytest.raises(SystemOneError, match="take no images"):
+		client(transport).system_one({**STATE, IMAGE_KEY: "data:image/png;base64,AA=="}, QUESTIONS)
+
+	assert transport.calls == []

@@ -55,3 +55,40 @@ def test_get_accepts_a_name_or_a_strategy():
 
 	assert get("full-json").name == "full-json"
 	assert get(strategy) is strategy
+
+
+def test_vision_map_changes_only_the_map():
+	from llm_harness.vision import IMAGE_KEY, IMAGE_LEGEND
+
+	snapshot = make_snapshot()
+	menu = plans(snapshot)
+	text = build(snapshot, menu, trigger="debug")
+	vision = build(snapshot, menu, strategy="vision-map", trigger="debug")
+
+	assert vision.state["map"] == {"radius": 7, "image": "attached", "legend": IMAGE_LEGEND}
+	assert vision.state[IMAGE_KEY].startswith("data:image/png;base64,")
+	rest = {k: v for k, v in vision.state.items() if k not in ("map", IMAGE_KEY)}
+	assert rest == {k: v for k, v in text.state.items() if k != "map"}
+	assert vision.questions == text.questions
+	assert {"dr", "dc"} <= set(vision.state["entities"][0])
+
+
+def test_vision_map_estimate_prices_the_image_not_its_base64():
+	from llm_harness.prompts.token_budget import estimate_tokens
+	from llm_harness.vision import IMAGE_KEY, IMAGE_TOKEN_ESTIMATE
+
+	snapshot = make_snapshot()
+	bundle = build(snapshot, plans(snapshot), strategy="vision-map")
+	text_state = {k: v for k, v in bundle.state.items() if k != IMAGE_KEY}
+
+	expected = estimate_tokens(text_state, bundle.questions) + IMAGE_TOKEN_ESTIMATE
+	assert bundle.token_estimate == expected
+
+
+def test_vision_map_serves_direct_control_too():
+	from llm_harness.decisions import preview_request
+
+	snapshot = make_snapshot()
+	request = preview_request(snapshot, "direct")
+	bundle = build(snapshot, request.menu, strategy="vision-map", kind=request.kind)
+	assert bundle.questions
