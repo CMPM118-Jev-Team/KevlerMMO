@@ -34,10 +34,8 @@ design and correctness, then security and performance, then readability and test
 
 ## Size and scope
 
-* The 400-line, 12-file and 250-line-per-file limits are agent guardrails, not
-  rules for humans. Do not report a limit overrun or ask for a split unless you
-  independently believe the file, commit or PR should be shorter on
-  reviewability grounds.
+* Do not report a size limit overrun; flag a file, commit or PR only when you
+  independently believe it should be shorter on reviewability grounds.
 
 * One concern per PR. Unrelated features, drive-by refactors, reformatting and
   "while I was here" edits obscure the change and belong in their own PR.

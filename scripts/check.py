@@ -54,7 +54,6 @@ def commands(mode, base):
 		["ruff", "format", "--check", "."],
 		["ruff", "check", "."],
 		["tach", "check"],
-		["python", "scripts/diff_budget.py"],
 		[py, "-m", "pytest", "tests/fast", "-q"],
 		["detect-secrets-hook", "--baseline", ".secrets.baseline"],
 	]

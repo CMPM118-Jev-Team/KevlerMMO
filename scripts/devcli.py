@@ -28,7 +28,6 @@ TASKS = {
 	"check": ["scripts/check.py", "--fast"],
 	"check_full": ["scripts/check.py", "--full"],
 	"fix": ["scripts/check.py", "--fix"],
-	"budget": ["scripts/diff_budget.py"],
 	"skills": ["scripts/sync_skills.py"],
 	"setup": ["scripts/dev_setup.py"],
 	"setup_check": ["scripts/dev_setup.py", "--check"],

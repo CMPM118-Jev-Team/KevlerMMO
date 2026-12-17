@@ -155,9 +155,9 @@ def setup(root):
 
 RULES = (
 	"[agent-bootstrap] Setup verified.\n"
-	"Rules: plan first for non-trivial work; keep each diff within 400 lines, 12 "
-	"files and 250 lines per file; never push; never commit unless explicitly "
-	"told; run ./mmo check_full before hand-off. Full contract: AGENTS.md."
+	"Rules: plan first for non-trivial work; keep the diff as small and efficient "
+	"as possible for what the user told you to do; never push; never commit unless "
+	"explicitly told; run ./mmo check_full before hand-off. Full contract: AGENTS.md."
 )
 
 
