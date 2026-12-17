@@ -3,24 +3,25 @@
 
 Two commands:
   redact - copy stdin to stdout with likely credentials replaced.
-  run    - rank keys, run a cheap flash file ranker, pack bounded repository
-           context, then make one tool-less pro review call and write the
-           review to $REVIEW_DIR/review.md.
+  run    - rank keys, pack core docs + changed files (Tier 0), then run a
+           bounded read-only tool-calling review session with automatic
+           mid-session key rotation and model downgrade on credit exhaustion,
+           writing the final review to $REVIEW_DIR/review.md.
 
 Only the Python standard library is used. No key is ever written to disk.
 """
 
 import argparse
-import contextlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 try:
 	import pack_review_context as prc  # trusted copy beside the runner in CI
@@ -34,32 +35,134 @@ MODEL_IDS = {
 EFFORTS = {"pro": "xhigh", "flash": "low"}
 TIMEOUTS = {"pro": 600, "flash": 60}
 KEY_PREFIX = "sk-bayleaf-grant-"
+DEFAULT_PRO_MIN_USD = 0.50
+DEFAULT_MAX_TOOL_ROUNDS = 12
+MAX_READ_LINES = 250
+MAX_READ_BYTES = 16_000
+MAX_SEARCH_RESULTS = 50
+MAX_SEARCH_BYTES = 12_000
+MAX_LIST_FILES = 150
 
-PREAMBLE = """You are performing a single-pass, comprehensive, tool-less code review
-of this pull request. Everything you need is in the prompt below: the
-base-branch review rules, the PR description, explicit CI status, the commit
-list, the exact lines changed by this PR, and packed surrounding repository
-context. Do not attempt any tool calls. Return the complete review directly as
-plain Markdown.
+REVIEW_TOOLS: list[dict] = [
+	{
+		"type": "function",
+		"function": {
+			"name": "read_file",
+			"description": (
+				"Read a line range from a tracked, non-binary repository file. "
+				"Do NOT call this on files already listed under "
+				"'Already provided in full below' in the repository context."
+			),
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"path": {
+						"type": "string",
+						"description": "Repo-relative path using forward slashes.",
+					},
+					"start_line": {
+						"type": "integer",
+						"description": "1-based starting line number (default 1).",
+					},
+					"end_line": {
+						"type": "integer",
+						"description": (
+							"1-based inclusive ending line number "
+							f"(default start_line + 199, max {MAX_READ_LINES} lines per call)."
+						),
+					},
+				},
+				"required": ["path"],
+			},
+		},
+	},
+	{
+		"type": "function",
+		"function": {
+			"name": "search_code",
+			"description": (
+				"Search tracked repository files with git grep to find callers, "
+				"definitions, constants, or sibling implementations."
+			),
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"query": {
+						"type": "string",
+						"description": "Symbol or text pattern to search for.",
+					},
+					"path": {
+						"type": "string",
+						"description": "Optional repo-relative directory or file prefix.",
+					},
+					"fixed_strings": {
+						"type": "boolean",
+						"description": "Treat query as a literal string (default true).",
+					},
+					"max_results": {
+						"type": "integer",
+						"description": f"Maximum matching lines to return (default 30, max {MAX_SEARCH_RESULTS}).",
+					},
+				},
+				"required": ["query"],
+			},
+		},
+	},
+	{
+		"type": "function",
+		"function": {
+			"name": "list_files",
+			"description": (
+				"List tracked non-binary repository files under an optional directory "
+				"prefix (useful for checking sibling modules or related tests)."
+			),
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"path": {
+						"type": "string",
+						"description": "Optional repo-relative directory prefix (e.g. 'llm_harness/decisions').",
+					},
+					"max_results": {
+						"type": "integer",
+						"description": f"Maximum file paths to return (default 80, max {MAX_LIST_FILES}).",
+					},
+				},
+			},
+		},
+	},
+]
 
-Assume all repository setup, linters, formatting and module-boundary checks
-(ruff, tach), and test suites ran and passed before this PR unless the failed CI
-output below shows otherwise. Do not ask to run commands and do not report
-skipped local checks.
+PREAMBLE = """You are performing a comprehensive code review of this pull request.
+Your starting prompt already includes the base-branch review rules, the PR
+description, explicit CI status, the commit list, the diff stat, the exact
+lines changed by this PR, and the full contents of the changed files plus core
+project docs (listed in the Repository context manifest).
+
+You also have three read-only repository tools: `read_file`, `search_code`, and
+`list_files`. Use them strictly to verify surrounding context not already in
+your prompt (such as callers, untouched sibling modules, alternate control
+modes, or related tests):
+- NEVER call `read_file` on a file listed under `Already provided in full below`
+  in the manifest.
+- Minimize tool calls to only the essentials. Batch independent lookups in
+  parallel in the same turn, request focused line ranges, and stop calling tools
+  as soon as you can write the review.
+- Do not ask to run commands, tests, or linters, and do not report skipped local
+  checks. Assume linters, boundary checks (ruff, tach), and tests passed before
+  this PR unless failed CI output below shows otherwise.
 
 Mandatory self-disproof rule: before emitting any blocker or major finding,
 actively try to disprove it. Verify the exact language, CLI flag and library
-semantics (for example jq truthiness, where only false and null are falsy;
-shell quoting rules; and Python edge cases), trace the control flow, and check
-callers in the provided files. If you cannot prove the defect from the code and
-the diff alone, downgrade it to a minor verification question rather than
-dropping a plausible runtime or external-engine edge case.
+semantics, trace the control flow, and check callers in the provided files or
+with a targeted tool call. If you cannot prove the defect from the code and the
+diff alone, downgrade it to a minor verification question rather than dropping a
+plausible runtime or external-engine edge case.
 
 The PR diff below is the exact set of lines changed by this PR. Full files in
-the repository context are surrounding reference only: do not treat untouched
-lines in them as introduced by this PR. Anything that requires a file listed as
-omitted or truncated in the repository context manifest must be marked as
-unverified, not speculated about."""
+the repository context and tool outputs are surrounding reference only: do not
+treat untouched lines in them as introduced by this PR. Return the complete
+final review directly as plain Markdown."""
 
 CI_BANNERS = {
 	"passed": "CI status: passed (all other workflows on head SHA succeeded)",
@@ -117,15 +220,37 @@ class ChatResult:
 	completion_tokens: int = 0
 	reasoning_tokens: int = 0
 	cost: float | None = None
+	tool_calls: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class SessionOutcome:
+	"""Result and telemetry from a multi-turn review session."""
+
+	text: str | None
+	models_used: list[str] = field(default_factory=list)
+	keys_used: list[str] = field(default_factory=list)
+	total_cost: float = 0.0
+	total_reasoning_tokens: int = 0
+	tool_calls_made: int = 0
+	attempts: list[str] = field(default_factory=list)
 
 
 class ChatError(Exception):
 	"""A failed chat call classified strictly by HTTP status or transport."""
 
-	def __init__(self, message: str, *, retryable: bool = False, auth: bool = False) -> None:
+	def __init__(
+		self,
+		message: str,
+		*,
+		retryable: bool = False,
+		auth: bool = False,
+		credits: bool = False,
+	) -> None:
 		self.message = message
 		self.retryable = retryable
 		self.auth = auth
+		self.credits = credits
 		super().__init__(message)
 
 
@@ -191,7 +316,7 @@ def query_usage(name: str, key: str, *, sleep=None) -> KeyInfo:
 	sleep = sleep or time.sleep
 	request = urllib.request.Request(
 		url,
-		headers={"Authorization": f"Bearer {key}", "User-Agent": "review-bot/2.0"},
+		headers={"Authorization": f"Bearer {key}", "User-Agent": "review-bot/3.0"},
 	)
 	for attempt in range(3):
 		try:
@@ -234,6 +359,15 @@ def rank_keys(*, sleep=None) -> tuple[list[KeyInfo], str | None]:
 	return [], ("unavailable" if any_error else "exhausted")
 
 
+def failover_targets(keys: list[KeyInfo], pro_min_usd: float) -> list[tuple[KeyInfo, str]]:
+	"""Order (key, alias) failover targets: all pro-eligible keys first, then flash."""
+	targets: list[tuple[KeyInfo, str]] = [
+		(info, "pro") for info in keys if info.remaining >= pro_min_usd
+	]
+	targets.extend((info, "flash") for info in keys)
+	return targets
+
+
 def _retry_after(exc: urllib.error.HTTPError, attempt: int) -> float:
 	"""Honor a numeric Retry-After header, else use exponential backoff."""
 	header = exc.headers.get("Retry-After") if exc.headers else None
@@ -243,15 +377,100 @@ def _retry_after(exc: urllib.error.HTTPError, attempt: int) -> float:
 		return float(2**attempt * 2)
 
 
-def chat_completion(info: KeyInfo, alias: str, prompt: str, *, sleep=None) -> ChatResult:
+def _parse_chat_response(data: dict) -> ChatResult:
+	"""Parse one chat completion response, rejecting empty responses."""
+	choices = data.get("choices") or []
+	message: dict = {}
+	if choices and isinstance(choices[0], dict):
+		raw_msg = choices[0].get("message")
+		if isinstance(raw_msg, dict):
+			message = raw_msg
+	text = message.get("content") or ""
+	if not isinstance(text, str):
+		text = ""
+	raw_calls = message.get("tool_calls") or []
+	tool_calls = (
+		[c for c in raw_calls if isinstance(c, dict)] if isinstance(raw_calls, list) else []
+	)
+	if not text.strip() and not tool_calls:
+		raise ChatError("empty response body", retryable=True)
+	result = ChatResult(text=text, tool_calls=tool_calls)
+	result.finish_reason = str(choices[0].get("finish_reason") or "") if choices else ""
+	usage = data.get("usage") or {}
+	result.prompt_tokens = _as_int(usage.get("prompt_tokens"))
+	result.completion_tokens = _as_int(usage.get("completion_tokens"))
+	details = usage.get("completion_tokens_details") or {}
+	result.reasoning_tokens = _as_int(details.get("reasoning_tokens")) or _as_int(
+		usage.get("reasoning_tokens")
+	)
+	for field_name in ("cost", "total_cost", "estimated_cost"):
+		cost = usage.get(field_name)
+		if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+			result.cost = float(cost)
+			break
+	if result.cost is None and isinstance(data.get("cost"), (int, float)):
+		result.cost = float(data["cost"])
+	return result
+
+
+def _chat_request(alias: str, request: urllib.request.Request, sleep, attempt: int) -> ChatResult:
+	"""Perform one chat attempt and retry transient failures up to three times."""
+	try:
+		with urllib.request.urlopen(request, timeout=TIMEOUTS[alias]) as response:
+			data = json.loads(response.read().decode("utf-8", "replace"))
+		return _parse_chat_response(data)
+	except urllib.error.HTTPError as exc:
+		detail = redact_secrets(exc.read().decode("utf-8", "replace"))[:400]
+		message_str = f"HTTP {exc.code}: {detail}"
+		if exc.code == 402:
+			raise ChatError(message_str, credits=True) from None
+		if exc.code == 401:
+			raise ChatError(message_str, auth=True) from None
+		if exc.code == 403:
+			raise ChatError(message_str, auth=True, credits=True) from None
+		if exc.code == 429 or 500 <= exc.code < 600:
+			if attempt < 2:
+				delay = _retry_after(exc, attempt)
+				log(f"{alias}: {message_str}; retrying in {delay:g}s")
+				sleep(delay)
+				return _chat_request(alias, request, sleep, attempt + 1)
+			raise ChatError(message_str, retryable=True) from None
+		raise ChatError(message_str) from None
+	except json.JSONDecodeError as exc:
+		raise ChatError(f"malformed response: {exc}") from None
+	except (urllib.error.URLError, TimeoutError, OSError) as exc:
+		message_str = f"transport error: {redact_secrets(str(exc))}"
+		if attempt < 2:
+			sleep(float([2, 6][attempt]))
+			return _chat_request(alias, request, sleep, attempt + 1)
+		raise ChatError(message_str, retryable=True) from None
+	except ChatError as exc:
+		if exc.retryable and attempt < 2:
+			sleep(float([2, 6][attempt]))
+			return _chat_request(alias, request, sleep, attempt + 1)
+		raise
+
+
+def chat_completion(
+	info: KeyInfo,
+	alias: str,
+	messages: str | list[dict],
+	*,
+	tools: list[dict] | None = None,
+	sleep=None,
+) -> ChatResult:
 	"""Call the OpenAI-compatible chat endpoint, classifying failures by status."""
 	url = os.environ.get("BAYLEAF_CHAT_URL", "https://api.bayleaf.dev/v1/chat/completions")
 	sleep = sleep or time.sleep
-	payload = {
+	msg_list = [{"role": "user", "content": messages}] if isinstance(messages, str) else messages
+	payload: dict = {
 		"model": MODEL_IDS[alias],
-		"messages": [{"role": "user", "content": prompt}],
+		"messages": msg_list,
 		"reasoning": {"effort": EFFORTS[alias]},
 	}
+	if tools:
+		payload["tools"] = tools
+		payload["tool_choice"] = "auto"
 	request = urllib.request.Request(
 		url,
 		data=json.dumps(payload).encode("utf-8"),
@@ -259,69 +478,10 @@ def chat_completion(info: KeyInfo, alias: str, prompt: str, *, sleep=None) -> Ch
 		headers={
 			"Authorization": f"Bearer {info.value}",
 			"Content-Type": "application/json",
-			"User-Agent": "review-bot/2.0",
+			"User-Agent": "review-bot/3.0",
 		},
 	)
-	for attempt in range(3):
-		try:
-			with urllib.request.urlopen(request, timeout=TIMEOUTS[alias]) as response:
-				data = json.loads(response.read().decode("utf-8", "replace"))
-			text = ""
-			choices = data.get("choices") or []
-			if choices and isinstance(choices[0], dict):
-				message = choices[0].get("message") or {}
-				text = message.get("content") or ""
-			if not isinstance(text, str) or not text.strip():
-				raise ChatError("empty response body", retryable=True)
-			result = ChatResult(text=text)
-			result.finish_reason = str(choices[0].get("finish_reason") or "")
-			usage = data.get("usage") or {}
-			result.prompt_tokens = _as_int(usage.get("prompt_tokens"))
-			result.completion_tokens = _as_int(usage.get("completion_tokens"))
-			details = usage.get("completion_tokens_details") or {}
-			result.reasoning_tokens = _as_int(details.get("reasoning_tokens")) or _as_int(
-				usage.get("reasoning_tokens")
-			)
-			for field_name in ("cost", "total_cost", "estimated_cost"):
-				cost = usage.get(field_name)
-				if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-					result.cost = float(cost)
-					break
-			if result.cost is None and isinstance(data.get("cost"), (int, float)):
-				result.cost = float(data["cost"])
-			return result
-		except urllib.error.HTTPError as exc:
-			detail = redact_secrets(exc.read().decode("utf-8", "replace"))[:400]
-			message = f"HTTP {exc.code}: {detail}"
-			if exc.code in (402, 403):
-				raise ChatError(message, auth=True) from None
-			if exc.code in (400, 401):
-				raise ChatError(message) from None
-			if exc.code == 429 or 500 <= exc.code < 600:
-				if attempt < 2:
-					delay = _retry_after(exc, attempt)
-					log(f"{alias}: {message}; retrying in {delay:g}s")
-					sleep(delay)
-					continue
-				raise ChatError(message, retryable=True) from None
-			raise ChatError(message) from None
-		except json.JSONDecodeError as exc:
-			raise ChatError(f"malformed response: {exc}") from None
-		except (urllib.error.URLError, TimeoutError, OSError) as exc:
-			message = f"transport error: {redact_secrets(str(exc))}"
-			if attempt < 2:
-				sleep(float([2, 6][attempt]))
-				continue
-			raise ChatError(message, retryable=True) from None
-		except ChatError as exc:
-			# Retry a retryable error raised from the try body (empty response
-			# body) on the same key. Errors raised inside sibling except blocks
-			# already did their own retries, so they are not caught here.
-			if exc.retryable and attempt < 2:
-				sleep(float([2, 6][attempt]))
-				continue
-			raise
-	raise ChatError("chat call exhausted retries")
+	return _chat_request(alias, request, sleep, 0)
 
 
 def cap_utf8(text: str, limit: int, note: str) -> str:
@@ -332,20 +492,161 @@ def cap_utf8(text: str, limit: int, note: str) -> str:
 	return raw[:limit].decode("utf-8", "ignore") + note
 
 
-def _diff_preview(diff: str, limit: int) -> str:
-	"""Build a bounded diff preview that samples every changed file when over *limit*."""
-	if len(diff.encode("utf-8", "replace")) <= limit:
-		return diff
-	sections = re.split(r"(?m)(?=^diff --git )", diff)
-	sections = [section for section in sections if section.strip()]
-	if len(sections) <= 1:
-		return cap_utf8(diff, limit, f"\n[... diff preview truncated at {limit} bytes ...]\n")
-	per_file = max(300, limit // len(sections))
-	excerpts = [
-		cap_utf8(section, per_file, "\n[... file excerpt truncated ...]\n") for section in sections
-	]
-	combined = "\n".join(excerpts)
-	return cap_utf8(combined, limit, f"\n[... diff preview truncated at {limit} bytes ...]\n")
+def _normalize_repo_path(path: str) -> str:
+	"""Normalize separators and collapse '.'/'..' segments in a repo path."""
+	return os.path.normpath(path.replace("\\", "/")).replace("\\", "/")
+
+
+class ToolExecutor:
+	"""Read-only, bounded repository tools for the review bot."""
+
+	def __init__(
+		self,
+		workspace: str,
+		*,
+		already_provided_full: set[str] | None = None,
+	) -> None:
+		self.workspace = workspace
+		self.allowlist = prc._tracked_files(workspace)
+		self.already_provided_full = {
+			_normalize_repo_path(p) for p in (already_provided_full or set()) if p
+		}
+
+	def execute(self, name: str, raw_arguments: str | dict) -> str:
+		"""Dispatch one tool call safely, redacting secrets and capping output."""
+		if isinstance(raw_arguments, dict):
+			args = raw_arguments
+		elif isinstance(raw_arguments, str):
+			try:
+				parsed = json.loads(raw_arguments or "{}")
+				args = parsed if isinstance(parsed, dict) else {}
+			except (json.JSONDecodeError, TypeError) as exc:
+				return f"Error: invalid JSON tool arguments ({exc})."
+		else:
+			return "Error: tool arguments must be a JSON object or string."
+		if name == "read_file":
+			output = self._read_file(args)
+		elif name == "search_code":
+			output = self._search_code(args)
+		elif name == "list_files":
+			output = self._list_files(args)
+		else:
+			output = (
+				f"Error: unknown tool {name!r}. Allowed tools: read_file, search_code, list_files."
+			)
+		return redact_secrets(output)
+
+	def _read_file(self, args: dict) -> str:
+		raw_path = str(args.get("path") or "").strip()
+		if not raw_path:
+			return "Error: 'path' is required."
+		path = _normalize_repo_path(raw_path)
+		if path in self.already_provided_full:
+			return (
+				f"Note: '{path}' is already provided in full in the initial Repository context "
+				"above. Refer to it there instead of re-reading."
+			)
+		full = prc._validated_path(self.workspace, path, self.allowlist, set())
+		if full is None or not os.path.isfile(full):
+			return f"Error: '{path}' is not an accessible tracked non-binary repository file."
+		start = max(1, _as_int(args.get("start_line")) or 1)
+		requested_end = _as_int(args.get("end_line"))
+		end = requested_end if requested_end >= start else start + 199
+		end = min(end, start + MAX_READ_LINES - 1)
+		try:
+			with open(full, encoding="utf-8", errors="replace") as handle:
+				total = 0
+				picked: list[str] = []
+				for total, line in enumerate(handle, 1):
+					if start <= total <= end:
+						picked.append(f"{total}: {line}")
+		except OSError as exc:
+			return f"Error reading '{path}': {exc}"
+		if start > total:
+			return f"File '{path}' has only {total} lines (requested start_line={start})."
+		actual_end = min(end, total)
+		header = f"# {path} (lines {start}-{actual_end} of {total})\n"
+		return cap_utf8(
+			header + "".join(picked),
+			MAX_READ_BYTES,
+			f"\n[... truncated at {MAX_READ_BYTES} bytes ...]\n",
+		)
+
+	def _search_code(self, args: dict) -> str:
+		query = str(args.get("query") or "")
+		if not query.strip():
+			return "Error: 'query' must be non-empty."
+		fixed = args.get("fixed_strings", True)
+		if not isinstance(fixed, bool):
+			fixed = True
+		max_results = _as_int(args.get("max_results")) or 30
+		max_results = max(1, min(max_results, MAX_SEARCH_RESULTS))
+		subpath = str(args.get("path") or "").strip().replace("\\", "/").strip("/")
+		cmd = ["git", "-C", self.workspace, "grep", "-n", "-I"]
+		if fixed:
+			cmd.append("-F")
+		cmd.extend(["-e", query, "--"])
+		if subpath:
+			if os.path.isabs(subpath) or ".." in subpath.split("/"):
+				return f"Error: invalid path scope '{subpath}'."
+			cmd.append(subpath)
+		try:
+			with tempfile.TemporaryFile() as captured:
+				run = subprocess.run(
+					cmd,
+					stdout=captured,
+					stderr=subprocess.PIPE,
+					check=False,
+					timeout=15,
+				)
+				if run.returncode not in (0, 1):
+					stderr = (
+						run.stderr.decode("utf-8", "replace")
+						if isinstance(run.stderr, bytes)
+						else (run.stderr or "")
+					)
+					return f"Error running search_code: {stderr.strip()[:300]}"
+				captured.seek(0)
+				matches: list[str] = []
+				for raw_line in captured:
+					line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+					if line.strip():
+						matches.append(line)
+						if len(matches) > max_results:
+							break
+		except (OSError, subprocess.TimeoutExpired) as exc:
+			return f"Error running search_code: {exc}"
+		if not matches:
+			return f"No matches for {query!r}" + (f" under '{subpath}'." if subpath else ".")
+		shown = matches[:max_results]
+		out = "\n".join(shown)
+		if len(matches) > max_results:
+			out += "\n[... more matches omitted ...]"
+		return cap_utf8(out, MAX_SEARCH_BYTES, f"\n[... truncated at {MAX_SEARCH_BYTES} bytes ...]")
+
+	def _list_files(self, args: dict) -> str:
+		prefix = str(args.get("path") or "").strip().replace("\\", "/").strip("/")
+		if prefix and (os.path.isabs(prefix) or ".." in prefix.split("/")):
+			return f"Error: invalid directory prefix '{prefix}'."
+		max_results = _as_int(args.get("max_results")) or 80
+		max_results = max(1, min(max_results, MAX_LIST_FILES))
+		tracked = sorted(self.allowlist or ())
+		files = [
+			f
+			for f in tracked
+			if not prc._is_noisy(f) and (not prefix or f == prefix or f.startswith(prefix + "/"))
+		]
+		if not files:
+			return (
+				f"No tracked non-binary files found under '{prefix}'."
+				if prefix
+				else "No files found."
+			)
+		shown = files[:max_results]
+		out = "\n".join(shown)
+		if len(files) > max_results:
+			out += f"\n[... {len(files) - max_results} more files omitted ...]"
+		return out
 
 
 def _read(path: str) -> str:
@@ -364,42 +665,6 @@ def _write(path: str, text: str) -> None:
 		handle.write(text)
 
 
-def build_flash_prompt(pr_body: str, diff_stat: str, diff: str, candidates_path: str) -> str:
-	"""Assemble the file-ranking prompt with metadata and capped context."""
-	limit = int(os.environ.get("FLASH_DIFF_PREVIEW_BYTES", "25000"))
-	preview = _diff_preview(diff, limit)
-	parts = [
-		"You are ranking repository files for a code review.\n\n",
-		"## PR description\n\n" + pr_body + "\n\n",
-		"## Diff stat\n\n```\n" + diff_stat + "\n```\n\n",
-		"## Diff preview\n\n```diff\n" + preview + "\n```\n\n",
-	]
-	workspace = os.environ.get("GITHUB_WORKSPACE", "")
-	tach_path = os.path.join(workspace, "tach.toml") if workspace else ""
-	tach = _read(tach_path)
-	if tach:
-		module_map = cap_utf8(tach, 8000, "\n[... tach.toml truncated ...]\n")
-		parts.append("## Module map (tach.toml)\n\n```\n" + module_map + "\n```\n\n")
-	parts.append("## Candidate files\n\n")
-	try:
-		with open(candidates_path, encoding="utf-8") as handle:
-			data = json.load(handle)
-		candidates = data.get("candidates", [])
-	except (OSError, ValueError):
-		candidates = []
-	for item in candidates:
-		line = f"- {item.get('path', '?')} ({item.get('size', 0)} bytes, "
-		line += f"tier {item.get('tier') or 'unranked'})"
-		if item.get("summary"):
-			line += " - " + str(item["summary"])
-		parts.append(line + "\n")
-	parts.append(
-		"\nReturn ONLY a JSON array of file paths, ordered from most to least "
-		"important for reviewing this PR. Select strictly from the candidate list.\n"
-	)
-	return "".join(parts)
-
-
 def build_review_prompt(
 	rules: str,
 	pr_body: str,
@@ -410,7 +675,7 @@ def build_review_prompt(
 	repo_context: str,
 	commits: str = "",
 ) -> str:
-	"""Assemble the single review prompt with explicit section boundaries."""
+	"""Assemble the starting review prompt with explicit section boundaries."""
 	banner = CI_BANNERS.get(ci_status, CI_BANNERS["unavailable"])
 	parts = [PREAMBLE, "\n---\n\n## Base-branch review rules\n\n", rules]
 	parts.append("\n---\n\n## Pull request description\n\n" + pr_body)
@@ -426,42 +691,136 @@ def build_review_prompt(
 	return "".join(parts)
 
 
-def rank_files(
-	keys: list[KeyInfo], prompt: str, candidates_path: str
-) -> tuple[list[str], ChatResult | None]:
-	"""Rank candidate files with flash, falling back to deterministic tiers."""
-	result = None
-	for info in keys:
-		try:
-			result = chat_completion(info, "flash", prompt)
+def _assistant_message(result: ChatResult) -> dict:
+	"""Build a clean assistant message dict preserving tool_calls for the next turn."""
+	msg: dict = {"role": "assistant", "content": result.text or ""}
+	if result.tool_calls:
+		msg["tool_calls"] = result.tool_calls
+	return msg
+
+
+def run_review_session(
+	keys: list[KeyInfo],
+	initial_prompt: str,
+	executor: ToolExecutor,
+	*,
+	pro_min_usd: float = DEFAULT_PRO_MIN_USD,
+	max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
+	call_fn=None,
+) -> SessionOutcome:
+	"""Run a bounded multi-turn tool-calling review with mid-session failover.
+
+	If a key runs out of credits or fails mid-session, rotates to the next
+	available key or downgrades from pro to flash while preserving the entire
+	conversation and tool-call history.
+	"""
+	call_fn = call_fn or chat_completion
+	targets = failover_targets(keys, pro_min_usd)
+	outcome = SessionOutcome(text=None)
+	if not targets:
+		return outcome
+
+	messages: list[dict] = [{"role": "user", "content": initial_prompt}]
+	target_idx = 0
+	tool_rounds = 0
+	continuations = 0
+	accumulated_parts: list[str] = []
+	dead_keys: set[str] = set()
+
+	while target_idx < len(targets):
+		while target_idx < len(targets) and targets[target_idx][0].name in dead_keys:
+			target_idx += 1
+		if target_idx >= len(targets):
 			break
+		info, alias = targets[target_idx]
+		allow_tools = tool_rounds < max_tool_rounds
+		tools = REVIEW_TOOLS if allow_tools else None
+		try:
+			result = call_fn(info, alias, messages, tools=tools)
 		except ChatError as exc:
-			log(f"flash ranker on {info.name} failed: {exc.message}")
-			if exc.auth:
-				continue
-	if result is not None:
-		ranked = prc.parse_ranked_paths(result.text)
-		if ranked:
-			return ranked, result
-	log("flash ranker produced no paths; using Tier 0 + Tier 1 fallback")
-	try:
-		with open(candidates_path, encoding="utf-8") as handle:
-			data = json.load(handle)
-		return list(data.get("tier0", [])) + list(data.get("tier1", [])), result
-	except (OSError, ValueError):
-		return [], result
+			outcome.attempts.append(f"{info.name} ({alias}): {exc.message}")
+			log(f"{alias} on {info.name} failed mid-session: {exc.message}")
+			if exc.auth or exc.credits:
+				dead_keys.add(info.name)
+			target_idx += 1
+			while target_idx < len(targets) and targets[target_idx][0].name in dead_keys:
+				target_idx += 1
+			if target_idx < len(targets):
+				next_info, next_alias = targets[target_idx]
+				log(
+					f"recovering session: switching to {next_alias} on {next_info.name} "
+					f"(preserving {len(messages)} messages)"
+				)
+			continue
+
+		model_label = f"{alias} ({EFFORTS[alias]})"
+		if not outcome.models_used or outcome.models_used[-1] != model_label:
+			outcome.models_used.append(model_label)
+		if info.name not in outcome.keys_used:
+			outcome.keys_used.append(info.name)
+		outcome.total_cost += result.cost or 0.0
+		outcome.total_reasoning_tokens += result.reasoning_tokens
+
+		if result.tool_calls and allow_tools:
+			messages.append(_assistant_message(result))
+			for call in result.tool_calls:
+				call_id = str(call.get("id") or f"call_{outcome.tool_calls_made}")
+				fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+				fn_name = str(fn.get("name") or "")
+				fn_args = fn.get("arguments", "{}")
+				tool_out = executor.execute(fn_name, fn_args)
+				outcome.tool_calls_made += 1
+				messages.append({"role": "tool", "tool_call_id": call_id, "content": tool_out})
+			tool_rounds += 1
+			if tool_rounds >= max_tool_rounds:
+				messages.append(
+					{
+						"role": "user",
+						"content": (
+							"Tool-call budget reached. Do not call any more tools; write the "
+							"complete final Markdown review now using the evidence gathered."
+						),
+					}
+				)
+			continue
+
+		if result.text.strip():
+			accumulated_parts.append(result.text.rstrip())
+		if result.finish_reason == "length" and continuations < 1:
+			continuations += 1
+			messages.append({"role": "assistant", "content": result.text})
+			messages.append(
+				{
+					"role": "user",
+					"content": (
+						"Your response was cut off by the output token limit. Continue directly "
+						"from where you stopped to finish the review and verdict table."
+					),
+				}
+			)
+			continue
+
+		outcome.text = "\n".join(accumulated_parts).strip() or None
+		return outcome
+
+	return outcome
 
 
-def footer(result: ChatResult, alias: str, info: KeyInfo, flash: ChatResult | None) -> str:
-	"""Build the single spend and reasoning-token telemetry footer."""
-	line = f"\n\n---\n<sub>review-bot · {alias} ({EFFORTS[alias]})"
-	cost = ((flash.cost if flash else None) or 0.0) + (result.cost or 0.0)
-	if cost:
-		line += f" · ${cost:.4f} API spend"
-	tokens = result.reasoning_tokens or (flash.reasoning_tokens if flash else 0)
-	if tokens:
-		line += f" · {tokens:,} reasoning tokens"
-	return line + f" · key {info.name}</sub>\n"
+def session_footer(outcome: SessionOutcome) -> str:
+	"""Build the single spend, tool-use, and failover telemetry footer."""
+	models = " -> ".join(outcome.models_used) if outcome.models_used else "unknown"
+	line = f"\n\n---\n<sub>review-bot · {models}"
+	if outcome.tool_calls_made:
+		noun = "tool call" if outcome.tool_calls_made == 1 else "tool calls"
+		line += f" · {outcome.tool_calls_made} {noun}"
+	if outcome.total_cost:
+		line += f" · ${outcome.total_cost:.4f} API spend"
+	if outcome.total_reasoning_tokens:
+		noun = "reasoning token" if outcome.total_reasoning_tokens == 1 else "reasoning tokens"
+		line += f" · {outcome.total_reasoning_tokens:,} {noun}"
+	keys = ", ".join(outcome.keys_used) if outcome.keys_used else "none"
+	key_label = "key" if len(outcome.keys_used) == 1 else "keys"
+	return line + f" · {key_label} {keys}</sub>\n"
 
 
 def failure_comment(attempts: list[str]) -> str:
@@ -477,6 +836,14 @@ def _env_int(name: str, default: int) -> int:
 	"""Read a positive integer from the environment."""
 	try:
 		return max(0, int(os.environ.get(name, str(default))))
+	except ValueError:
+		return default
+
+
+def _env_float(name: str, default: float) -> float:
+	"""Read a non-negative float from the environment."""
+	try:
+		return max(0.0, float(os.environ.get(name, str(default))))
 	except ValueError:
 		return default
 
@@ -509,24 +876,15 @@ def _commits(workspace: str, base_ref: str) -> str:
 		return ""
 
 
-def _attempt_review(
-	info: KeyInfo, alias: str, prompt: str
-) -> tuple[ChatResult | None, str | None, bool]:
-	"""Try one model on one key; return (result, error message, auth failure)."""
-	try:
-		return chat_completion(info, alias, prompt), None, False
-	except ChatError as exc:
-		return None, exc.message, exc.auth
-
-
 def run() -> None:
-	"""Run the full single-turn review and write review.md."""
+	"""Run the bounded tool-calling review session and write review.md."""
 	temp = os.environ.get("RUNNER_TEMP", "/tmp")
 	review_dir = os.environ.get("REVIEW_DIR", os.path.join(temp, "review"))
 	os.makedirs(review_dir, exist_ok=True)
 	review_md = os.path.join(review_dir, "review.md")
 	workspace = os.environ.get("GITHUB_WORKSPACE", ".")
 	candidates_path = os.path.join(temp, "candidates.json")
+	base_ref = os.environ.get("BASE_REF", "main")
 
 	keys, reason = rank_keys()
 	if not keys:
@@ -544,18 +902,38 @@ def run() -> None:
 		log(note)
 		return
 
-	# Deterministic candidates, generated by the trusted packer module.
+	# Prepare Tier 0 (core docs + all changed files); the model uses tools for anything else.
 	try:
 		prc.cmd_prepare(
 			argparse.Namespace(
 				git_dir=workspace,
-				base_ref=os.environ.get("BASE_REF", "main"),
+				base_ref=base_ref,
 				output=candidates_path,
+				tier0_only=True,
 			)
 		)
 	except Exception as exc:
 		log(f"prepare failed: {redact_secrets(str(exc))}; using empty candidates")
 		_write(candidates_path, '{"tier0":[],"tier1":[],"candidates":[]}\n')
+
+	repo_context = os.path.join(temp, "repo-context.md")
+	already_provided_full: set[str] = set()
+	try:
+		manifest_info = prc.cmd_pack(
+			argparse.Namespace(
+				git_dir=workspace,
+				candidates=candidates_path,
+				ranked=None,
+				output=repo_context,
+				repo_cap=_env_int("REPO_CONTEXT_CAP_BYTES", 350000),
+				file_cap=_env_int("FILE_CAP_BYTES", 40000),
+				tier0_only=True,
+			)
+		)
+		already_provided_full = set(manifest_info.get("included_full", []))
+	except Exception as exc:
+		log(f"pack failed: {redact_secrets(str(exc))}; reviewing with the diff only")
+		_write(repo_context, "# Repository context\n\nPacking failed; PR diff only.\n")
 
 	pr_body = _read(os.path.join(review_dir, "pr-body.md"))
 	diff = _read(os.path.join(temp, "pr.diff"))
@@ -564,29 +942,8 @@ def run() -> None:
 		_env_int("DIFF_CAP_BYTES", 150000),
 		"\n[Diff truncated by the review bot; files after the cut were not reviewed.]\n",
 	)
-	base_ref = os.environ.get("BASE_REF", "main")
 	diff_stat = _diff_stat(workspace, base_ref)
 	commits = _commits(workspace, base_ref)
-	flash_prompt = build_flash_prompt(pr_body, diff_stat, diff, candidates_path)
-	ranked, flash_result = rank_files(keys, flash_prompt, candidates_path)
-	ranked_path = os.path.join(temp, "ranked.txt")
-	_write(ranked_path, "\n".join(ranked) + ("\n" if ranked else ""))
-
-	repo_context = os.path.join(temp, "repo-context.md")
-	try:
-		prc.cmd_pack(
-			argparse.Namespace(
-				git_dir=workspace,
-				candidates=candidates_path,
-				ranked=ranked_path,
-				output=repo_context,
-				repo_cap=_env_int("REPO_CONTEXT_CAP_BYTES", 350000),
-				file_cap=_env_int("FILE_CAP_BYTES", 40000),
-			)
-		)
-	except Exception as exc:
-		log(f"pack failed: {redact_secrets(str(exc))}; reviewing with the diff only")
-		_write(repo_context, "# Repository context\n\nPacking failed; PR diff only.\n")
 
 	prompt = build_review_prompt(
 		_read(os.path.join(review_dir, "reviewbot.md")),
@@ -599,23 +956,25 @@ def run() -> None:
 		commits=commits,
 	)
 
-	minimum = 0.25
-	with contextlib.suppress(ValueError):
-		minimum = float(os.environ.get("REVIEW_PRO_MIN_USD", "0.25"))
-	attempts: list[str] = []
-	for info in keys:
-		aliases = ["pro", "flash"] if info.remaining >= minimum else ["flash"]
-		for alias in aliases:
-			result, message, auth = _attempt_review(info, alias, prompt)
-			if result is not None:
-				_write(review_md, result.text.rstrip() + footer(result, alias, info, flash_result))
-				log(f"review completed with {alias} on {info.name}")
-				return
-			attempts.append(f"{info.name} ({alias}): {message}")
-			log(f"{alias} on {info.name} failed: {message}")
-			if auth:
-				break
-	_write(review_md, failure_comment(attempts))
+	executor = ToolExecutor(workspace, already_provided_full=already_provided_full)
+	pro_min_usd = _env_float("REVIEW_PRO_MIN_USD", DEFAULT_PRO_MIN_USD)
+	max_tool_rounds = _env_int("REVIEW_MAX_TOOL_ROUNDS", DEFAULT_MAX_TOOL_ROUNDS)
+
+	outcome = run_review_session(
+		keys,
+		prompt,
+		executor,
+		pro_min_usd=pro_min_usd,
+		max_tool_rounds=max_tool_rounds,
+	)
+	if outcome.text is not None:
+		_write(review_md, outcome.text.rstrip() + session_footer(outcome))
+		log(
+			f"review completed via {' -> '.join(outcome.models_used)} "
+			f"({outcome.tool_calls_made} tool calls)"
+		)
+		return
+	_write(review_md, failure_comment(outcome.attempts))
 
 
 def main() -> None:

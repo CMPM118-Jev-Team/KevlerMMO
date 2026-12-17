@@ -366,3 +366,47 @@ def test_prepare_adds_candidate_summaries(tmp_path, monkeypatch):
 	assert "Module doc." in summaries["mod.py"]
 	assert "build_plan_menu" in summaries["mod.py"]
 	assert "Config heading" in summaries["config.yml"]
+
+
+def test_prepare_tier0_only_skips_tier1_ls_files_and_summaries(tmp_path, monkeypatch):
+	(tmp_path / "a.py").write_text("# a\n")
+
+	def mock_git(git_dir, *args):
+		if args[0] == "diff":
+			return "M\ta.py\n"
+		raise AssertionError(f"unexpected git call: {args}")
+
+	def fail(*args, **kwargs):
+		raise AssertionError("tier0-only prepare must not compute tier1 or summaries")
+
+	monkeypatch.setattr(prc, "_git", mock_git)
+	monkeypatch.setattr(prc, "_tier1", fail)
+	monkeypatch.setattr(prc, "_candidate_summary", fail)
+	out_path = tmp_path / "candidates.json"
+	prc.cmd_prepare(
+		_ns(git_dir=str(tmp_path), base_ref="main", output=str(out_path), tier0_only=True)
+	)
+	data = json.loads(out_path.read_text())
+	assert data["tier0"] == ["a.py"]
+	assert data["tier1"] == []
+	assert data["candidates"] == []
+
+
+def test_pack_files_tier0_only_excludes_ranked_and_tier1(tmp_path):
+	(tmp_path / "a.py").write_text("# a\n")
+	(tmp_path / "b.py").write_text("# b\n")
+	(tmp_path / "c.py").write_text("# c\n")
+	out_path = tmp_path / "repo-context.md"
+	result = prc.pack_files(
+		str(tmp_path),
+		["a.py"],
+		["b.py"],
+		["c.py"],
+		str(out_path),
+		tier0_only=True,
+	)
+	content = out_path.read_text()
+	assert "## a.py" in content
+	assert "## b.py" not in content
+	assert "## c.py" not in content
+	assert result["included_full"] == ["a.py"]
