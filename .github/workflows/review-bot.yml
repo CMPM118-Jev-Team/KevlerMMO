@@ -1,4 +1,4 @@
-# REVIEW BOT: single-pass, tool-less BayLeaf review on pull requests.
+# REVIEW BOT: bounded, read-only tool-calling BayLeaf review on pull requests.
 # The runner (scripts/review_bot.py) and packer (scripts/pack_review_context.py)
 # are stdlib-only Python, loaded from the base branch so a PR cannot rewrite its
 # own reviewer. No API key is written to disk; keys reach only the Run step.
@@ -22,12 +22,13 @@ env:
   # so it never claims to have reviewed files after the cut.
   DIFF_CAP_BYTES: "150000"
   CI_LOG_CAP_BYTES: "15000"
-  FLASH_DIFF_PREVIEW_BYTES: "25000"
-  # Byte budgets for the packed repository context fed to the review turn.
+  # Byte budgets for the initial packed context (core docs + changed files).
   REPO_CONTEXT_CAP_BYTES: "350000"
   FILE_CAP_BYTES: "40000"
-  # Only use the pro/xhigh review when the selected key can afford it.
-  REVIEW_PRO_MIN_USD: "0.25"
+  # Tool-calling sessions use more tokens; require a higher balance before
+  # starting on pro/xhigh, and cap total tool rounds per review.
+  REVIEW_PRO_MIN_USD: "0.50"
+  REVIEW_MAX_TOOL_ROUNDS: "12"
 
 jobs:
   review:

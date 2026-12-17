@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Pack repository context files for the review bot's single review turn.
+"""Pack repository context files for the review bot's starting prompt.
 
 Three subcommands:
-  prepare    - identify Tier 0 (always-pinned) and Tier 1 (deterministic
-               neighbor) files from a repo checkout; write candidates JSON.
+  prepare    - identify Tier 0 (always-pinned: core docs + changed files) and
+               Tier 1 (deterministic neighbor) files from a repo checkout;
+               write candidates JSON.
   parse-rank - parse a flash ranker response (raw or fenced JSON) into paths.
-  pack       - deduplicate Tier 0, flash-ranked, and Tier 1 paths; reject paths
-               outside the repo or outside the tracked-file allowlist; truncate
-               oversized files; pack into repo-context.md within a byte budget.
+  pack       - deduplicate Tier 0 (and optional ranked/Tier 1) paths; reject
+               paths outside the repo or outside the tracked-file allowlist;
+               truncate oversized files; pack into repo-context.md within a
+               byte budget with a manifest clearly labeling provided files.
 """
 
 import argparse
@@ -166,11 +168,7 @@ def _file_neighbors(
 
 
 def _tier1(git_dir: str, added: list[str], all_files: list[str]) -> list[str]:
-	"""Deterministic neighbor candidates: imports, siblings, tests, and callers.
-
-	Interleaves neighbors round-robin across changed files so early files in a
-	large PR do not starve callers or sibling modules of later files.
-	"""
+	"""Deterministic neighbor candidates: imports, siblings, tests, and callers."""
 	all_set = set(all_files)
 	added_set = set(added)
 	dir_siblings: dict[str, list[str]] = {}
@@ -314,11 +312,19 @@ def _candidate_summary(git_dir: str, path: str) -> str:
 def cmd_prepare(args: argparse.Namespace) -> None:
 	"""Identify Tier 0 and Tier 1 files; write candidates JSON."""
 	git_dir = args.git_dir
+	tier0_only = getattr(args, "tier0_only", False)
 	try:
 		added, _deleted = _changed_files(git_dir, args.base_ref)
 	except (subprocess.CalledProcessError, OSError) as exc:
 		print(f"prepare: warning: could not read changed files: {exc}", file=sys.stderr)
 		added, _deleted = [], []
+	t0_list = _tier0(git_dir, added)
+	if tier0_only:
+		result = {"tier0": t0_list, "tier1": [], "candidates": []}
+		with open(args.output, "w") as fh:
+			json.dump(result, fh, indent=2)
+		print(f"prepare: {len(t0_list)} tier0, 0 tier1, 0 candidates")
+		return
 	try:
 		all_files = [
 			f for f in _git(git_dir, "ls-files").strip().splitlines() if f and not _is_binary(f)
@@ -326,7 +332,6 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 	except (subprocess.CalledProcessError, OSError) as exc:
 		print(f"prepare: warning: git ls-files failed: {exc}", file=sys.stderr)
 		all_files = []
-	t0_list = _tier0(git_dir, added)
 	t1_list = _tier1(git_dir, added, all_files)
 	t0, t1 = set(t0_list), set(t1_list)
 	candidates = []
@@ -358,10 +363,15 @@ def _render_manifest(
 	"""Describe what the packed context contains and what was dropped."""
 	lines = ["# Repository context manifest\n"]
 	lines.append(f"Total packed: {total} bytes (cap {repo_cap})\n")
-	lines.append(f"\n## Included full files ({len(included_full)})\n")
+	lines.append(
+		f"\n## Already provided in full below (do NOT re-read with tools) ({len(included_full)})\n"
+	)
 	lines.extend(f"- {f}\n" for f in included_full)
 	if included_truncated:
-		lines.append(f"\n## Included truncated files ({len(included_truncated)})\n")
+		lines.append(
+			"\n## Partially provided below (truncated; only read past shown bytes if needed) "
+			f"({len(included_truncated)})\n"
+		)
 		lines.extend(f"- {i['path']} ({i['bytes']} bytes)\n" for i in included_truncated)
 	if skipped_large:
 		lines.append(f"\n## Skipped large files ({len(skipped_large)})\n")
@@ -374,21 +384,22 @@ def _render_manifest(
 	return "".join(lines)
 
 
-def cmd_pack(args: argparse.Namespace) -> None:
-	"""Deduplicate, truncate, and pack files into repo-context.md."""
-	with open(args.candidates) as fh:
-		data = json.load(fh)
-	git_dir = args.git_dir
-	tier0: list[str] = data["tier0"]
-	tier1: list[str] = data["tier1"]
-	ranked: list[str] = []
-	if args.ranked and os.path.isfile(args.ranked):
-		with open(args.ranked) as fh:
-			ranked = [line.strip() for line in fh if line.strip()]
-
+def pack_files(
+	git_dir: str,
+	tier0: list[str],
+	ranked: list[str],
+	tier1: list[str],
+	output: str,
+	*,
+	repo_cap: int = 100_000,
+	file_cap: int = 16_000,
+	tier0_only: bool = False,
+) -> dict[str, list[str]]:
+	"""Deduplicate, truncate, and pack files into *output*; return manifest lists."""
+	source_lists = tier0 if tier0_only else (tier0 + ranked + tier1)
 	ordered: list[str] = []
 	seen: set[str] = set()
-	for path in tier0 + ranked + tier1:
+	for path in source_lists:
 		if path not in seen:
 			seen.add(path)
 			ordered.append(path)
@@ -398,8 +409,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
 	allowlist = _tracked_files(git_dir)
 	tier0_set = set(tier0)
 
-	repo_cap = args.repo_cap
-	file_cap = args.file_cap
 	included_full: list[str] = []
 	included_truncated: list[dict] = []
 	skipped_large: list[str] = []
@@ -470,7 +479,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
 		repo_cap,
 	)
 
-	with open(args.output, "w") as fh:
+	with open(output, "w") as fh:
 		fh.write(manifest)
 		fh.write("\n---\n")
 		fh.write("".join(body_parts))
@@ -478,6 +487,31 @@ def cmd_pack(args: argparse.Namespace) -> None:
 		f"pack: {len(included_full)} full, "
 		f"{len(included_truncated)} truncated, "
 		f"{omitted_count} omitted, {total} bytes"
+	)
+	return {
+		"included_full": included_full,
+		"included_truncated": [item["path"] for item in included_truncated],
+		"omitted": omitted,
+	}
+
+
+def cmd_pack(args: argparse.Namespace) -> dict[str, list[str]]:
+	"""CLI wrapper around ``pack_files``."""
+	with open(args.candidates) as fh:
+		data = json.load(fh)
+	ranked: list[str] = []
+	if getattr(args, "ranked", None) and os.path.isfile(args.ranked):
+		with open(args.ranked) as fh:
+			ranked = [line.strip() for line in fh if line.strip()]
+	return pack_files(
+		args.git_dir,
+		data["tier0"],
+		ranked,
+		data["tier1"],
+		args.output,
+		repo_cap=args.repo_cap,
+		file_cap=args.file_cap,
+		tier0_only=getattr(args, "tier0_only", False),
 	)
 
 
@@ -496,6 +530,7 @@ def main() -> None:
 	p.add_argument("--git-dir", required=True)
 	p.add_argument("--base-ref", required=True)
 	p.add_argument("--output", required=True)
+	p.add_argument("--tier0-only", action="store_true", help="skip Tier 1 and summaries")
 	p.set_defaults(func=cmd_prepare)
 
 	p = sub.add_parser("parse-rank", help="parse flash JSON (raw or fenced) into paths")
@@ -508,6 +543,7 @@ def main() -> None:
 	p.add_argument("--output", required=True)
 	p.add_argument("--repo-cap", type=int, default=100_000)
 	p.add_argument("--file-cap", type=int, default=16_000)
+	p.add_argument("--tier0-only", action="store_true", help="pack only Tier 0 files")
 	p.set_defaults(func=cmd_pack)
 
 	args = parser.parse_args()
