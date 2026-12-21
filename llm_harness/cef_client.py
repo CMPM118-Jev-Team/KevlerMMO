@@ -1,17 +1,14 @@
-"""Client for CEF 24B: System One's interface over an OpenAI-style chat endpoint.
+"""Client for Cloudflare's Clef ("CEF"): a System One decision model that also takes images.
 
 ``CefClient.system_one(state, questions)`` returns a ``systemone.Response``, so the
-policy and decision strategies use it unchanged. The state and typed questions are
-sent as one chat turn, with the map image (``vision.IMAGE_KEY``) as an image part when
-the state has one, and the model is asked to reply with JSON answers.
+policy and decision strategies use it unchanged. Clef speaks the System One protocol
+(``model``, ``state``, typed ``questions``) on the Workers AI route, so answers carry
+the same probabilities and confidence as Jev's. A map image under ``vision.IMAGE_KEY``
+is moved out of the state into the request's ``images`` list.
 
-A chat reply carries no answer distribution, so ``confidence`` is always ``None``. A
-reply that does not parse leaves ``answers`` empty, which the decision strategies treat
-as an invalid answer and fall back from.
-
-The endpoint shape, URL, model id and key variable are provisional until plan decision
-D1 is settled. The key is read from ``CEF_API_KEY`` and is never logged or put in an
-exception message.
+The response shape (``{"result": {...}, "success": ...}``) comes from a third-party
+test, not Cloudflare's own docs, so an unwrapped body is accepted as well. The token
+is read from ``CLOUDFLARE_API_TOKEN`` and is never logged or put in an error message.
 """
 
 import json
@@ -26,28 +23,20 @@ from llm_harness.systemone import (
 	Response,
 	SystemOneError,
 	_error_from,
+	_parse,
 	_post,
 	_retry_after,
 )
 from llm_harness.vision import IMAGE_KEY
 
-ENV_KEY = "CEF_API_KEY"
-ENV_BASE_URL = "CEF_BASE_URL"
-ENV_MODEL = "CEF_MODEL"
-
-SYSTEM_PROMPT = (
-	"You are an agent playing Neural MMO. You get your current state as JSON and one or "
-	"more questions. Each question is a choice: pick exactly one key from its "
-	'"criteria". Reply with only a JSON object mapping each question name to '
-	'{"choice": "<criterion key>"}, and no other text.'
-)
-IMAGE_NOTE = (
-	" Your 15x15 local map is the attached image, not text; state.map.legend gives its colours."
-)
+ENV_TOKEN = "CLOUDFLARE_API_TOKEN"
+ENV_ACCOUNT = "CLOUDFLARE_ACCOUNT_ID"
+DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4"
+DEFAULT_MODEL = "clef"
 
 
 class CefClient:
-	"""Calls ``POST {base_url}/chat/completions`` and returns typed answers.
+	"""Calls ``POST {base_url}/accounts/{account}/ai/run/@cf/cloudflare/{model}``.
 
 	``transport`` is the same test seam as ``SystemOneClient``'s:
 	``(url, headers, payload, timeout) -> (status, body, headers)``.
@@ -57,42 +46,39 @@ class CefClient:
 		self,
 		api_key: str | None = None,
 		*,
-		base_url: str | None = None,
+		account_id: str | None = None,
 		model: str | None = None,
+		base_url: str = DEFAULT_BASE_URL,
 		timeout: float = 60.0,
 		max_retries: int = 3,
 		backoff: float = 0.5,
-		max_tokens: int = 512,
 		transport: Any = None,
 	) -> None:
-		key = api_key if api_key is not None else os.environ.get(ENV_KEY, "")
+		key = api_key if api_key is not None else os.environ.get(ENV_TOKEN, "")
 		if not key and transport is None:
-			raise SystemOneError(f"{ENV_KEY} is not set; export it or pass api_key= to CefClient")
-		self.base_url = (base_url or os.environ.get(ENV_BASE_URL, "")).rstrip("/")
-		self.model = model or os.environ.get(ENV_MODEL, "")
-		if not self.base_url or not self.model:
-			raise SystemOneError(
-				f"CefClient needs an endpoint and a model: set {ENV_BASE_URL} and {ENV_MODEL}, "
-				"or pass base_url= and model="
-			)
+			raise SystemOneError(f"{ENV_TOKEN} is not set; export it or pass api_key= to CefClient")
+		self.account_id = account_id or os.environ.get(ENV_ACCOUNT, "")
+		if not self.account_id:
+			raise SystemOneError(f"{ENV_ACCOUNT} is not set; export it or pass account_id=")
+		self.model = model or DEFAULT_MODEL
+		self.base_url = base_url.rstrip("/")
 		self.timeout = timeout
 		self.max_retries = max(0, int(max_retries))
 		self.backoff = backoff
-		self.max_tokens = max_tokens
 		self._api_key = key
 		self._transport = transport or _post
 
+	@property
+	def url(self) -> str:
+		"""The Workers AI route for this account and model."""
+		return f"{self.base_url}/accounts/{self.account_id}/ai/run/@cf/cloudflare/{self.model}"
+
 	def system_one(self, state: dict, questions: dict[str, dict]) -> Response:
-		"""Ask every question about one ``state`` in a single chat turn."""
+		"""Ask every question about one ``state`` in a single request."""
 		if not questions:
 			raise SystemOneError("questions must contain at least one question")
-		body = {
-			"model": self.model,
-			"max_tokens": self.max_tokens,
-			"messages": build_messages(state, questions),
-		}
-		payload = json.dumps(body).encode()
-		url = f"{self.base_url}/chat/completions"
+		payload = json.dumps(build_payload(self.model, state, questions)).encode()
+		url = self.url
 		headers = {
 			"Authorization": f"Bearer {self._api_key}",
 			"Content-Type": "application/json",
@@ -109,8 +95,8 @@ class CefClient:
 			else:
 				latency_ms = (time.perf_counter() - started) * 1000
 				if status == 200:
-					return _parse_chat(raw, latency_ms, questions)
-				last_error = _error_from(status, raw, _retry_after(response_headers))
+					return parse_result(raw, latency_ms)
+				last_error = _cloudflare_error(status, raw, _retry_after(response_headers))
 				if status not in RETRY_STATUSES:
 					raise last_error
 			if attempt < self.max_retries:
@@ -127,50 +113,40 @@ class CefClient:
 		return self.backoff * (2**attempt) + random.uniform(0, 0.1)
 
 
-def build_messages(state: dict, questions: dict[str, dict]) -> list[dict]:
-	"""The system and user messages for one decision; the image, if any, leads the user turn."""
+def build_payload(model: str, state: dict, questions: dict[str, dict]) -> dict:
+	"""The request body; a map image moves from the state into ``images``."""
 	text_state = {key: value for key, value in state.items() if key != IMAGE_KEY}
-	image = state.get(IMAGE_KEY)
-	text = (
-		f"State:\n{json.dumps(text_state, separators=(',', ':'))}\n\n"
-		f"Questions:\n{json.dumps(questions, separators=(',', ':'))}"
-	)
-	if image is None:
-		return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}]
-	user = [{"type": "image_url", "image_url": {"url": image}}, {"type": "text", "text": text}]
-	return [
-		{"role": "system", "content": SYSTEM_PROMPT + IMAGE_NOTE},
-		{"role": "user", "content": user},
-	]
+	body: dict[str, Any] = {"model": model}
+	if IMAGE_KEY in state:
+		body["images"] = [state[IMAGE_KEY]]
+	body["state"] = text_state
+	body["questions"] = questions
+	return body
 
 
-def parse_answers(text: str, questions: dict[str, dict]) -> dict[str, dict]:
-	"""Turn the model's reply into System One-shaped answers, dropping what does not parse."""
-	start, end = text.find("{"), text.rfind("}")
-	try:
-		data = json.loads(text[start : end + 1]) if 0 <= start < end else {}
-	except json.JSONDecodeError:
-		data = {}
-	answers = {}
-	for name in questions:
-		value = data.get(name) if isinstance(data, dict) else None
-		choice = value.get("choice") if isinstance(value, dict) else value
-		if isinstance(choice, str):
-			answers[name] = {"type": "choice", "choice": choice}
-	return answers
-
-
-def _parse_chat(body: bytes, latency_ms: float, questions: dict[str, dict]) -> Response:
+def parse_result(body: bytes, latency_ms: float) -> Response:
+	"""Unwrap Cloudflare's ``{"result": ...}`` envelope and parse it as System One."""
 	try:
 		data = json.loads(body)
-		content = data["choices"][0]["message"]["content"]
-	except (json.JSONDecodeError, TypeError, KeyError, IndexError) as exc:
-		raise SystemOneError(f"response was not a chat completion: {body[:200]!r}") from exc
-	usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-	return Response(
-		model=str(data.get("model", "")),
-		answers=parse_answers(str(content or ""), questions),
-		input_tokens=int(usage.get("prompt_tokens", 0) or 0),
-		output_tokens=int(usage.get("completion_tokens", 0) or 0),
-		latency_ms=latency_ms,
-	)
+	except (json.JSONDecodeError, TypeError) as exc:
+		raise SystemOneError(f"response was not JSON: {body[:200]!r}") from exc
+	if isinstance(data, dict) and data.get("success") is False:
+		raise _cloudflare_error(200, body)
+	inner = data.get("result", data) if isinstance(data, dict) else data
+	return _parse(json.dumps(inner).encode(), latency_ms)
+
+
+def _cloudflare_error(status: int, body: bytes, retry_after: float | None = None) -> SystemOneError:
+	"""Like ``_error_from``, but names the first message of Cloudflare's ``errors`` list."""
+	error = _error_from(status, body, retry_after)
+	errors = error.detail.get("errors") if isinstance(error.detail, dict) else None
+	if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+		message = errors[0].get("message")
+		if message:
+			return SystemOneError(
+				f"HTTP {status}: {message}",
+				status=status,
+				detail=error.detail,
+				retry_after=retry_after,
+			)
+	return error

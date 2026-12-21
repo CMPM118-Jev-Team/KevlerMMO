@@ -13,7 +13,7 @@ are queried concurrently, so a tick costs at most one round trip of wall time.
 Every agent-tick is written to a JSONL log with the action, the answer
 confidence, the reward and the token counts, so a bad decision can be inspected
 later without paying for it again. The API key is read from ``TYPESAFE_API_KEY``
-(``CEF_API_KEY`` with ``--backend cef``) and never appears in the log. A map image
+(``CLOUDFLARE_API_TOKEN`` and ``CLOUDFLARE_ACCOUNT_ID`` with ``--backend cef``) and never appears in the log. A map image
 (``--prompt-strategy vision-map``) is logged as its SHA-256, not its bytes.
 
     python scripts/play_systemone.py --backend cef --prompt-strategy vision-map
@@ -102,12 +102,12 @@ def parse_args() -> argparse.Namespace:
 		"--backend",
 		choices=["systemone", "cef"],
 		default="systemone",
-		help="decision model API: System One (Jev) or CEF over chat completions",
+		help="decision model API: System One (Jev) or Cloudflare Clef, which takes images",
 	)
 	parser.add_argument(
 		"--model",
 		default=None,
-		help=f"model id; default {DEFAULT_MODEL} for systemone, $CEF_MODEL for cef",
+		help=f"model id; default {DEFAULT_MODEL} for systemone, clef for cef",
 	)
 	parser.add_argument("--prompt-strategy", default="full-json")
 	parser.add_argument("--decision-strategy", default="plan")

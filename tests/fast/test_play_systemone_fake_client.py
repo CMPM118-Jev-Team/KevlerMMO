@@ -130,14 +130,13 @@ def test_dry_run_uses_the_fake_client_for_either_backend():
 
 
 def test_cef_backend_builds_a_cef_client(monkeypatch):
-	monkeypatch.setenv("CEF_API_KEY", "test-key")
-	monkeypatch.setenv("CEF_BASE_URL", "https://cef.example/v1")
-	monkeypatch.setenv("CEF_MODEL", "cef-24b")
+	monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "test-key")
+	monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
 
 	client = play_systemone.make_client(run_args(backend="cef", dry_run=False))
 
 	assert isinstance(client, play_systemone.CefClient)
-	assert client.model == "cef-24b"
+	assert client.model == "clef"
 
 
 def test_log_row_records_backend_and_hashes_the_image():
