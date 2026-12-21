@@ -1,6 +1,7 @@
 """The FakeClient answers must not depend on thread scheduling or call grouping."""
 
 import importlib.util
+import json
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -85,3 +86,81 @@ def test_make_memory_helpers_creates_one_policy_and_memory_per_agent():
 
 	assert all(policy is policies[0] for policy in policies)
 	assert list(memories) == [3]
+
+
+def run_args(**overrides):
+	defaults = {
+		"backend": "systemone",
+		"prompt_strategy": "full-json",
+		"dry_run": True,
+		"seed": 0,
+		"model": None,
+		"retries": 0,
+	}
+	return SimpleNamespace(**{**defaults, **overrides})
+
+
+def test_backend_defaults_to_systemone_and_accepts_cef(monkeypatch):
+	monkeypatch.setattr(sys, "argv", ["play_systemone.py"])
+	assert play_systemone.parse_args().backend == "systemone"
+
+	monkeypatch.setattr(sys, "argv", ["play_systemone.py", "--backend", "cef"])
+	args = play_systemone.parse_args()
+	assert args.backend == "cef"
+	assert args.output_price_per_million == 0.0
+
+
+def test_vision_map_is_refused_with_the_systemone_backend():
+	error = play_systemone.backend_error(run_args(prompt_strategy="vision-map"))
+
+	assert error is not None and "--backend cef" in error
+
+
+def test_vision_map_with_cef_and_text_strategies_are_allowed():
+	assert (
+		play_systemone.backend_error(run_args(backend="cef", prompt_strategy="vision-map")) is None
+	)
+	assert play_systemone.backend_error(run_args(prompt_strategy="full-json")) is None
+
+
+def test_dry_run_uses_the_fake_client_for_either_backend():
+	for backend in ("systemone", "cef"):
+		client = play_systemone.make_client(run_args(backend=backend))
+		assert isinstance(client, play_systemone.FakeClient)
+
+
+def test_cef_backend_builds_a_cef_client(monkeypatch):
+	monkeypatch.setenv("CEF_API_KEY", "test-key")
+	monkeypatch.setenv("CEF_BASE_URL", "https://cef.example/v1")
+	monkeypatch.setenv("CEF_MODEL", "cef-24b")
+
+	client = play_systemone.make_client(run_args(backend="cef", dry_run=False))
+
+	assert isinstance(client, play_systemone.CefClient)
+	assert client.model == "cef-24b"
+
+
+def test_log_row_records_backend_and_hashes_the_image():
+	image = "data:image/png;base64,AAAA"
+	bundle = SimpleNamespace(
+		name="vision-map",
+		state={"map": {"image": "attached"}, play_systemone.IMAGE_KEY: image},
+		questions={},
+		token_estimate=300,
+	)
+	decision = play_systemone.Decision(action={}, source="model", bundle=bundle)
+
+	row = play_systemone.decision_log_row(
+		tick=1, agent_id=2, decision=decision, reward=0.0, terminated=False, backend="cef"
+	)
+
+	assert row["backend"] == "cef"
+	logged = row["state"][play_systemone.IMAGE_KEY]
+	assert logged.startswith("sha256:") and len(logged) == len("sha256:") + 64
+	assert image not in json.dumps(row)
+	assert bundle.state[play_systemone.IMAGE_KEY] == image  # the live state is untouched
+
+
+def test_log_row_leaves_a_text_state_alone():
+	assert play_systemone.loggable_state({"map": {"rows": ["..."]}}) == {"map": {"rows": ["..."]}}
+	assert play_systemone.loggable_state(None) is None

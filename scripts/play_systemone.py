@@ -13,7 +13,10 @@ are queried concurrently, so a tick costs at most one round trip of wall time.
 Every agent-tick is written to a JSONL log with the action, the answer
 confidence, the reward and the token counts, so a bad decision can be inspected
 later without paying for it again. The API key is read from ``TYPESAFE_API_KEY``
-and never appears in the log.
+(``CEF_API_KEY`` with ``--backend cef``) and never appears in the log. A map image
+(``--prompt-strategy vision-map``) is logged as its SHA-256, not its bytes.
+
+    python scripts/play_systemone.py --backend cef --prompt-strategy vision-map
 """
 
 # ruff: noqa: E402  (the repo root must be on sys.path before first-party imports)
@@ -36,6 +39,7 @@ if str(REPO_ROOT) not in sys.path:
 from chat_clients import HttpEmbedder, make_chat_client
 from llm_harness.actions import fallback
 from llm_harness.adapter import snapshot
+from llm_harness.cef_client import CefClient
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.decisions import preview_request
 from llm_harness.env import DEFAULT_TASK_TEXT, make_env, make_tasks, record_replay, save_replay
@@ -43,7 +47,9 @@ from llm_harness.frame import build_frame
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
 from llm_harness.prompts import get as get_prompt_strategy
+from llm_harness.prompts.vision_map import VisionMapEnricher
 from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
+from llm_harness.vision import IMAGE_KEY
 from memory_layer import (
 	AgentMemory,
 	FakeEmbedder,
@@ -92,7 +98,17 @@ def parse_args() -> argparse.Namespace:
 	parser.add_argument("--seed", type=int, default=1)
 	parser.add_argument("--map-id", type=int, default=7)
 	parser.add_argument("--task-text", default=DEFAULT_TASK_TEXT)
-	parser.add_argument("--model", default=DEFAULT_MODEL)
+	parser.add_argument(
+		"--backend",
+		choices=["systemone", "cef"],
+		default="systemone",
+		help="decision model API: System One (Jev) or CEF over chat completions",
+	)
+	parser.add_argument(
+		"--model",
+		default=None,
+		help=f"model id; default {DEFAULT_MODEL} for systemone, $CEF_MODEL for cef",
+	)
 	parser.add_argument("--prompt-strategy", default="full-json")
 	parser.add_argument("--decision-strategy", default="plan")
 	parser.add_argument("--retries", type=int, default=3)
@@ -102,6 +118,12 @@ def parse_args() -> argparse.Namespace:
 		type=float,
 		default=0.042,
 		help="USD per million input tokens, for the cost estimate",
+	)
+	parser.add_argument(
+		"--output-price-per-million",
+		type=float,
+		default=0.0,
+		help="USD per million output tokens, for the cost estimate",
 	)
 	parser.add_argument(
 		"--out", default=None, help="JSONL log path; default runs/systemone-<ts>.jsonl"
@@ -156,6 +178,35 @@ def parse_args() -> argparse.Namespace:
 		help="write observations/insight prompts/tags under runs/memory-<stamp>/",
 	)
 	return parser.parse_args()
+
+
+def backend_error(args) -> str | None:
+	"""Why ``--backend`` and ``--prompt-strategy`` cannot run together, or None."""
+	enrichers = get_prompt_strategy(args.prompt_strategy).enrichers
+	sends_image = any(isinstance(enricher, VisionMapEnricher) for enricher in enrichers)
+	if sends_image and args.backend == "systemone":
+		return (
+			f"--prompt-strategy {args.prompt_strategy} sends the map as an image, which "
+			"System One models cannot read; use --backend cef or a text prompt strategy"
+		)
+	return None
+
+
+def make_client(args):
+	"""The decision client for ``--backend``; FakeClient under ``--dry-run``."""
+	if args.dry_run:
+		return FakeClient(args.seed)
+	if args.backend == "cef":
+		return CefClient(model=args.model, max_retries=args.retries)
+	return SystemOneClient(model=args.model or DEFAULT_MODEL, max_retries=args.retries)
+
+
+def loggable_state(state: dict | None) -> dict | None:
+	"""``state`` with any map image swapped for its SHA-256, to keep logs small."""
+	if not state or IMAGE_KEY not in state:
+		return state
+	digest = hashlib.sha256(state[IMAGE_KEY].encode()).hexdigest()
+	return {**state, IMAGE_KEY: f"sha256:{digest}"}
 
 
 def safe_act(policy: SystemOnePolicy, snap) -> Decision:
@@ -276,9 +327,15 @@ def collect_decisions(alive, snaps, *, pool, policy, make_policy, client):
 
 
 def decision_log_row(
-	*, tick: int, agent_id: int, decision: Decision, reward: float, terminated: bool
+	*,
+	tick: int,
+	agent_id: int,
+	decision: Decision,
+	reward: float,
+	terminated: bool,
+	backend: str = "systemone",
 ) -> dict:
-	"""One JSONL row matching the origin/2.1 default schema."""
+	"""One JSONL row: the origin/2.1 default schema plus ``backend``."""
 	response = decision.response
 	bundle = decision.bundle
 	return {
@@ -290,6 +347,7 @@ def decision_log_row(
 		"trigger": decision.trigger,
 		"action": decision.action,
 		"confidence": decision.confidence,
+		"backend": backend,
 		"model": response.model if response else None,
 		"input_tokens": response.input_tokens if response else 0,
 		"output_tokens": response.output_tokens if response else 0,
@@ -299,7 +357,7 @@ def decision_log_row(
 		"error": decision.error,
 		"strategy": bundle.name if bundle else None,
 		"decision_strategy": decision.decision_strategy,
-		"state": bundle.state if bundle else None,
+		"state": loggable_state(bundle.state) if bundle else None,
 		"questions": bundle.questions if bundle else None,
 		"token_estimate": bundle.token_estimate if bundle else None,
 	}
@@ -319,7 +377,7 @@ def maybe_show_preview(args, snap, shown: bool) -> bool:
 		trigger=request.trigger,
 		current_plan_desc=request.current_plan_desc,
 	)
-	print(json.dumps(preview.state, indent=2))
+	print(json.dumps(loggable_state(preview.state), indent=2))
 	print(json.dumps(preview.questions, indent=2))
 	return True
 
@@ -342,13 +400,15 @@ def print_episode_summary(
 	view,
 ) -> None:
 	calls = sources.get("model", 0)
-	cost = input_tokens / 1_000_000 * args.input_price_per_million
+	cost = (
+		input_tokens * args.input_price_per_million + output_tokens * args.output_price_per_million
+	) / 1_000_000
 	print(f"{ticks} ticks, {len(env.agents)} agents alive at the end")
 	print(f"deaths {deaths}, truncations {truncations}, total reward {total_reward:.2f}")
 	print("sources: " + ", ".join(f"{name} {count}" for name, count in sorted(sources.items())))
 	print(
 		f"calls {calls}, input tokens {input_tokens:,}, output tokens {output_tokens:,}, "
-		f"estimated input cost ${cost:.4f}"
+		f"estimated cost ${cost:.4f}"
 	)
 	print_memory_chat_cost(memories)
 	if latencies:
@@ -392,17 +452,19 @@ def main() -> int:
 			file=sys.stderr,
 		)
 
+	incompatible = backend_error(args)
+	if incompatible:
+		print(f"error: {incompatible}", file=sys.stderr)
+		return 2
+
 	env = make_env(args.agents, args.ticks, seed=args.seed)
 	obs, _info = env.reset(seed=args.seed, map_id=args.map_id, make_task_fn=lambda: make_tasks(env))
 
-	if args.dry_run:
-		client = FakeClient(args.seed)
-	else:
-		try:
-			client = SystemOneClient(model=args.model, max_retries=args.retries)
-		except SystemOneError as exc:
-			print(f"error: {exc}", file=sys.stderr)
-			return 2
+	try:
+		client = make_client(args)
+	except SystemOneError as exc:
+		print(f"error: {exc}", file=sys.stderr)
+		return 2
 
 	memory_debug = None
 	if args.memory_debug:
@@ -486,6 +548,7 @@ def main() -> int:
 								decision=decision,
 								reward=rewards.get(agent_id, 0.0),
 								terminated=bool(terminated.get(agent_id)),
+								backend=args.backend,
 							)
 						)
 						+ "\n"
