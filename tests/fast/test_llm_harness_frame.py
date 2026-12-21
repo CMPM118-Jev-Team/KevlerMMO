@@ -152,7 +152,15 @@ def test_frame_carries_vitals_task_inventory_and_market():
 		"quantity": 2,
 		"equipped": False,
 	}
-	assert frame["market"][0] == {"buy_index": 4, "item": "spear", "level": 3, "price": 4}
+	assert frame["market"][0] == {
+		"buy_index": 4,
+		"item": "spear",
+		"level": 3,
+		"quantity": 1,
+		"effect": "",
+		"usable": True,
+		"price": 4,
+	}
 
 
 def test_frame_inventory_and_market_match_the_state_serialization():

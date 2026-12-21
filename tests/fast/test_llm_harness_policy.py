@@ -135,13 +135,14 @@ def test_a_trade_is_picked_by_type_then_by_its_details():
 	)
 	items = (Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False))
 	client = StubClient(
-		{"plan": "sell", "sell_item": "1", "sell_price": "50"}, {"plan": "sell", "sell_item": "9"}
+		{"plan": "sell", "sell_item": "1", "sell_price_0": "10", "sell_price_1": "50"},
+		{"plan": "sell", "sell_item": "9"},
 	)
 	policy = SystemOnePolicy(client)
 
 	sold = policy.act(view(10, inventory=items, options=(*MOVES, *sells)))
 	assert (sold.option_id, sold.plan_id) == ("sell:1:50", "sell:1:50")
-	assert set(client.questions[0]) == {"plan", "sell_item", "sell_price"}
+	assert set(client.questions[0]) == {"plan", "sell_item", "sell_price_0", "sell_price_1"}
 	bad = policy.act(view(11, inventory=items, options=(*MOVES, *sells)))
 	assert bad.action == STAY and "not one of the offered plans" in bad.error
 

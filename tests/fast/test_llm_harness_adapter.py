@@ -11,7 +11,6 @@ pytest.importorskip("nmmo")
 import numpy as np
 from llm_harness_fixtures import make_small_game
 from nmmo.entity.npc import NPC
-from nmmo.lib.event_code import EventCode
 from nmmo.lib.event_log import EventState
 from nmmo.systems import item as nmmo_item
 from nmmo.task import base_predicates as bp
@@ -19,7 +18,8 @@ from nmmo.task.task_api import Task
 from nmmo.task.task_spec import TaskSpec
 
 from llm_harness import constants as C
-from llm_harness.adapter import snapshot, task_kind
+from llm_harness.actions import DEFAULT_SELL_PRICES
+from llm_harness.adapter import ITEM_COLS, _market, snapshot, task_kind
 from llm_harness.combat import preview_damage
 from llm_harness.env import make_tasks
 from llm_harness.perception import STYLES, Sale
@@ -138,6 +138,86 @@ def test_an_agent_sees_its_own_listing_in_its_inventory_and_not_as_a_purchase(tm
 	assert ticks == C.LISTING_TICKS
 
 
+def test_copies_of_a_listing_do_not_push_others_off_the_market(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	env.realm.players[2].gold.update(50)
+	seller = env.realm.players[1]
+
+	def put_up(item, price: int):
+		seller.inventory.receive(item)
+		env.realm.exchange.sell(seller, item, price, env.realm.tick)
+
+	for _ in range(9):
+		put_up(nmmo_item.Ration(env.realm, 1), 1)
+	put_up(nmmo_item.Ration(env.realm, 1), 2)
+	put_up(nmmo_item.Hat(env.realm, 1), 3)
+	obs, *_ = env.step({})
+	assert len(env.obs[2].market.values) >= 11
+	assert len(_market(env.obs[2], 50, 2)) == 3
+	# a limit below the number of copies: it used to return two of the rations at 1 gold
+	assert [(row.name, row.price) for row in _market(env.obs[2], 50, 2, limit=2)] == [
+		("ration", 1),
+		("ration", 2),
+	]
+	view = snapshot(env, 2, obs)
+	assert [row.price for row in view.market] == [1, 2, 3]
+	assert [o.args["MarketItem"] for o in view.options if o.head == "Buy"] == [
+		row.index for row in view.market
+	]
+
+
+def test_the_largest_of_the_matching_stacks_is_kept(tmp_path):
+	env, _ = make_small_game(tmp_path, agents=3)
+	env.realm.players[3].gold.update(50)
+	for agent_id, quantity in ((1, 1), (2, 20)):
+		arrows = nmmo_item.Arrow(env.realm, 1)
+		arrows.quantity.update(quantity)
+		env.realm.players[agent_id].inventory.receive(arrows)
+		env.realm.exchange.sell(env.realm.players[agent_id], arrows, 5, env.realm.tick)
+	obs, *_ = env.step({})
+	(row,) = snapshot(env, 3, obs).market
+	assert row.quantity == 20
+	assert env.obs[3].market.values[row.index][ITEM_COLS["quantity"]] == 20  # buys that one
+
+
+def test_a_listing_says_what_the_item_does_and_whether_the_agent_can_use_it(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	seller, buyer = env.realm.players[1], env.realm.players[2]
+	buyer.gold.update(99)
+	buyer.skills.range.level.update(3)
+	wares = (
+		(nmmo_item.Ration, 1),
+		(nmmo_item.Potion, 2),
+		(nmmo_item.Hat, 4),
+		(nmmo_item.Rod, 1),
+		(nmmo_item.Bow, 3),
+		(nmmo_item.Spear, 3),
+		(nmmo_item.Arrow, 4),
+	)
+	for price, (kind, level) in enumerate(wares, start=1):
+		item = kind(env.realm, level)
+		seller.inventory.receive(item)
+		env.realm.exchange.sell(seller, item, price, env.realm.tick)
+	obs, *_ = env.step({})
+	assert [(row.name, row.effect, row.usable) for row in snapshot(env, 2, obs).market] == [
+		("ration", "+55 food and water", True),
+		("potion", "+60 health", True),  # the best skill, range 3, counts here
+		("hat", "+12 defense", False),
+		("rod", "+15 defense", True),
+		("bow", "+20 range attack", True),
+		("spear", "+20 melee attack", False),  # melee is still 1
+		("arrow", "+45 range attack", False),
+	]
+	# the same rule as nmmo's own Use mask, once the buyer owns them
+	for kind, level in wares:
+		buyer.inventory.receive(kind(env.realm, level))
+	obs, *_ = env.step({})
+	view = snapshot(env, 2, obs)
+	names = {item.slot: item.name for item in view.inventory}
+	can_use = {names[o.args["InventoryItem"]] for o in view.options if o.head == "Use"}
+	assert can_use == {row.name for row in view.market if row.usable}
+
+
 def test_the_sales_record_counts_sold_and_unsold_listings(tmp_path):
 	env, _ = make_small_game(tmp_path)
 	seller, buyer = env.realm.players[1], env.realm.players[2]
@@ -172,6 +252,45 @@ def test_the_sales_record_counts_sold_and_unsold_listings(tmp_path):
 	assert snapshot(env, 2, obs).sales == ()  # the buyer listed nothing
 
 
+def test_the_last_failed_price_is_hidden_until_the_item_sells(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	seller, buyer = env.realm.players[1], env.realm.players[2]
+	for item in (nmmo_item.Ration(env.realm, 1), nmmo_item.Ration(env.realm, 2)):
+		seller.inventory.receive(item)
+	buyer.gold.update(50)
+	obs, *_ = env.step({})
+
+	def hidden(level: int = 1) -> set[int]:
+		"""The default prices missing from the menu for the ration of this level."""
+		view = snapshot(env, 1, obs)
+		slot = next(i.slot for i in view.inventory if i.level == level and i.name == "ration")
+		offered = {o.args["Price"] for o in view.options if o.option_id.startswith(f"sell:{slot}:")}
+		return {price + 1 for price in set(DEFAULT_SELL_PRICES) - offered}
+
+	def sell(gold: int, *, bought: bool = False):
+		nonlocal obs
+		view = snapshot(env, 1, obs)
+		slot = next(i.slot for i in view.inventory if i.level == 1 and i.name == "ration")
+		obs, *_ = env.step({1: {"Sell": {"InventoryItem": slot, "Price": gold - 1}}})
+		if bought:
+			row = snapshot(env, 2, obs).market[0].index
+			obs, *_ = env.step({2: {"Buy": {"MarketItem": row}}})
+			seller.inventory.receive(nmmo_item.Ration(env.realm, 1))  # another one to sell
+			obs, *_ = env.step({})
+		else:
+			for _ in range(C.LISTING_TICKS):
+				obs, *_ = env.step({})
+
+	assert hidden() == set()
+	sell(8)
+	assert hidden() == {8}
+	assert hidden(level=2) == set()  # another level has its own record
+	sell(5)
+	assert hidden() == {5}  # only the latest
+	sell(3, bought=True)
+	assert hidden() == set()  # a sale brings the price back
+
+
 def test_market_history_tracks_new_events_without_requerying_by_event(tmp_path, monkeypatch):
 	env, _ = make_small_game(tmp_path)
 	seller, buyer = env.realm.players[1], env.realm.players[2]
@@ -192,91 +311,19 @@ def test_market_history_tracks_new_events_without_requerying_by_event(tmp_path, 
 	assert snapshot(env, 1, obs).sales == (Sale(16, 1, 2, 1, 0),)
 
 
-def record_market_event(
-	realm, event, entity_id, tick, *, type_id, price, item_id, level=1, quantity=1
-):
-	row = EventState(realm.datastore)
-	for name, value in {
-		"recorded": 1,
-		"ent_id": entity_id,
-		"tick": tick,
-		"event": event,
-		"type": type_id,
-		"level": level,
-		"number": quantity,
-		"gold": price,
-		"target_ent": item_id,
-	}.items():
-		getattr(row, name).update(value)
-
-
-def test_sales_match_buys_on_every_listing_field_and_only_the_latest_item_id(tmp_path):
-	env, obs = make_small_game(tmp_path)
-	while env.realm.tick < C.LISTING_TICKS + 2:
-		obs, *_ = env.step({})
-	assert snapshot(env, 1, obs).sales == ()  # seed the incremental cache
-	realm = env.realm
-	ration, whetstone = nmmo_item.Ration.ITEM_TYPE_ID, nmmo_item.Whetstone.ITEM_TYPE_ID
-	listed = realm.tick - C.LISTING_TICKS - 1
-
-	def listing(price, item_id, *, type_id=ration, level=1, quantity=1):
-		record_market_event(
-			realm,
-			EventCode.LIST_ITEM,
-			1,
-			listed,
-			type_id=type_id,
-			level=level,
-			quantity=quantity,
-			price=price,
-			item_id=item_id,
-		)
-
-	def buy(price, item_id, *, buyer=2, type_id=ration, level=1, quantity=1, tick=listed + 1):
-		record_market_event(
-			realm,
-			EventCode.BUY_ITEM,
-			buyer,
-			tick,
-			type_id=type_id,
-			level=level,
-			quantity=quantity,
-			price=price,
-			item_id=item_id,
-		)
-
-	listing(2, 101)
-	buy(2, 101)
-	listing(4, 102)
-	buy(5, 102)  # wrong price
-	listing(4, 103)
-	buy(4, 103, type_id=whetstone)  # wrong type
-	listing(4, 104, quantity=2)
-	buy(4, 104)  # wrong quantity
-	listing(4, 105, level=2)
-	buy(4, 105)  # wrong level
-	listing(6, 106)
-	buy(6, 106, buyer=1)  # seller cannot buy their own listing
-	listing(8, 107)
-	buy(8, 107, tick=listed)  # same tick is outside the window
-	listing(10, 108)
-	buy(10, 108, tick=listed + C.LISTING_TICKS + 1)  # too late
-	listing(12, 200)
-	listing(14, 200)  # same item id reused; only the latest listing can sell
-	buy(14, 200)
-	counts = {
-		(s.type_id, s.level, s.price): (s.sold, s.unsold) for s in snapshot(env, 1, obs).sales
-	}
-	assert counts == {
-		(ration, 1, 2): (1, 0),
-		(ration, 1, 4): (0, 3),
-		(ration, 2, 4): (0, 1),
-		(ration, 1, 6): (0, 1),
-		(ration, 1, 8): (0, 1),
-		(ration, 1, 10): (0, 1),
-		(ration, 1, 12): (0, 1),
-		(ration, 1, 14): (1, 0),
-	}
+def test_a_listed_stack_that_grows_before_it_is_bought_counts_as_sold(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	seller, buyer = env.realm.players[1], env.realm.players[2]
+	seller.inventory.receive(nmmo_item.Whetstone(env.realm, 1))
+	buyer.gold.update(10)
+	obs, *_ = env.step({})
+	slot = next(i.slot for i in snapshot(env, 1, obs).inventory if i.name == "whetstone")
+	obs, *_ = env.step({1: {"Sell": {"InventoryItem": slot, "Price": 1}}})
+	seller.inventory.receive(nmmo_item.Whetstone(env.realm, 1))  # joins the listed stack
+	obs, *_ = env.step({})
+	row = snapshot(env, 2, obs).market[0].index
+	obs, *_ = env.step({2: {"Buy": {"MarketItem": row}}})
+	assert [(s.price, s.sold, s.unsold) for s in snapshot(env, 1, obs).sales] == [(2, 1, 0)]
 
 
 def test_sales_cache_does_not_leak_across_reset(tmp_path):

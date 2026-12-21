@@ -83,7 +83,8 @@ prompt loop:
 
 - `llm_harness/perception.py` — compiles an observation into the JSON `state`,
   including the legal menu, and renders a prose view for humans.
-- `llm_harness/actions.py` — turns the action masks into a short legal menu.
+- `llm_harness/actions.py` — turns the action masks into a short legal menu,
+  without the price an item last went unsold at (until it sells; 1 gold always stays).
 - `llm_harness/plans.py` — the plan menu. Jev's main question is which plan to
   follow; trades of one type are a single entry, with the item, price or person
   asked in follow-up questions of the same request. Every answer comes from the

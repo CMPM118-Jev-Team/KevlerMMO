@@ -149,14 +149,15 @@ def build_questions(snapshot: Snapshot) -> dict[str, dict]:
 		questions,
 		SELL_ITEM_QUESTION,
 		"Which inventory slot should `you` sell?",
-		{str(slot): _item_description(items, slot) for slot in sell.get("slots", [])},
+		{slot: _item_description(items, int(slot)) for slot in sell},
 	)
-	_add(
-		questions,
-		SELL_PRICE_QUESTION,
-		f"For how much gold should `you` list the item? {SELL_PRICE_GUIDANCE}",
-		{str(gold): f"List for {gold} gold" for gold in sell.get("gold", [])},
-	)
+	for slot, prices in sell.items():
+		_add(
+			questions,
+			f"{SELL_PRICE_QUESTION}_{slot}",
+			f"For how much gold should `you` list the item? {SELL_PRICE_GUIDANCE}",
+			{str(gold): f"List for {gold} gold" for gold in prices},
+		)
 
 	_add(
 		questions,
@@ -246,11 +247,9 @@ def _option_id(answers: Mapping[str, Mapping], legal: dict, head: str) -> str | 
 		return f"destroy:{slot}"
 	if head == "sell":
 		sell = legal.get("sell", {})
-		slot = _answer_choice(answers, SELL_ITEM_QUESTION) or _only(
-			[str(value) for value in sell.get("slots", [])]
-		)
-		gold = _answer_choice(answers, SELL_PRICE_QUESTION) or _only(
-			[str(value) for value in sell.get("gold", [])]
+		slot = _answer_choice(answers, SELL_ITEM_QUESTION) or _only(list(sell))
+		gold = _answer_choice(answers, f"{SELL_PRICE_QUESTION}_{slot}") or _only(
+			[str(value) for value in sell.get(slot, [])]
 		)
 		return f"sell:{slot}:{gold}"
 	if head == "buy":
