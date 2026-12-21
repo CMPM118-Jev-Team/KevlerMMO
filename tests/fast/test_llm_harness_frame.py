@@ -3,7 +3,7 @@ import json
 from llm_harness_fixtures import full_snapshot
 
 from llm_harness.frame import FRAME_KEYS, build_frame
-from llm_harness.perception import Entity, to_state
+from llm_harness.perception import MAP_WIDTH, Entity, to_state
 from llm_harness.plans import plans
 from llm_harness.policy import Decision
 from llm_harness.prompts import build
@@ -115,7 +115,8 @@ def test_grid_matches_the_state_map_and_entity_markers_are_centred():
 	snapshot = full_snapshot()
 	frame = build_frame(snapshot, model_decision())
 
-	assert frame["map"]["rows"] == frame["state"]["map"]["rows"]
+	map_lines = frame["state"]["map"].splitlines()
+	assert frame["map"]["rows"] == map_lines[1 : 1 + MAP_WIDTH]
 	assert len(frame["map"]["rows"]) == 15
 	assert frame["map"]["radius"] == 7
 	markers = {entity["index"]: entity for entity in frame["entities"]}

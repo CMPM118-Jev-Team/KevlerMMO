@@ -45,6 +45,10 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
   incrementally per realm, resetting when the table's id allocator changes, and
   `_sales` matches a buy to the latest listing of its item id only when seller,
   type, level, quantity, price and tick window agree. (2026-12-16)
+- `state["map"]` is one compact string from `perception.render_map_state`:
+  dynamic legend, 15 glyph rows, then 8 spatial fact lines. All 16 material
+  glyphs are injective (`_ ~ = . % f # s o u * d C w h F`). `render_map` still
+  returns only the 15-row grid; there is no `map.rows`/`map.legend` dict. (2026-12-20)
 
 ## In flight
 

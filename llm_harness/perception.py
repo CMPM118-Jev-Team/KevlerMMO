@@ -32,27 +32,52 @@ STYLES = ("melee", "range", "mage")
 MAP_RADIUS = 7
 MAP_WIDTH = 2 * MAP_RADIUS + 1
 
-MAP_LEGEND = "@=you .=grass ~=water #=stone T=tree o=ore f=foliage ?=unknown space=out of bounds"
+# Single material table: (material id, glyph, name), in the order counts are listed.
+MATERIALS = (
+	(C.VOID, "_", "void"),
+	(C.WATER, "~", "water"),
+	(C.GRASS, ".", "grass"),
+	(C.SCRUB, "%", "scrub"),
+	(C.FOLIAGE, "f", "foliage"),
+	(C.STONE, "#", "stone"),
+	(C.SLAG, "s", "slag"),
+	(C.ORE, "o", "ore"),
+	(C.STUMP, "u", "stump"),
+	(C.TREE, "*", "tree"),
+	(C.FRAGMENT, "d", "fragment"),
+	(C.CRYSTAL, "C", "crystal"),
+	(C.WEEDS, "w", "weeds"),
+	(C.HERB, "h", "herb"),
+	(C.FISH, "F", "fish"),
+	(C.OCEAN, "=", "ocean"),
+)
 
-# material -> one character; the ids are pinned against nmmo by the constants test
-GLYPHS = {
-	C.VOID: " ",
-	C.WATER: "~",
-	C.GRASS: ".",
-	C.SCRUB: "%",
-	C.FOLIAGE: "f",
-	C.STONE: "#",
-	C.SLAG: "s",
-	C.ORE: "o",
-	C.STUMP: "u",
-	C.TREE: "T",
-	C.FRAGMENT: "F",
-	C.CRYSTAL: "C",
-	C.WEEDS: "w",
-	C.HERB: "h",
-	C.OCEAN: "~",
-	C.FISH: "F",
-}
+# material id -> one character; the ids are pinned against nmmo by the constants test
+GLYPHS = {material: glyph for material, glyph, _ in MATERIALS}
+MATERIAL_ORDER = tuple(name for _, _, name in MATERIALS)
+MATERIAL_GLYPHS = {name: glyph for _, glyph, name in MATERIALS}
+GLYPH_NAMES = {glyph: name for _, glyph, name in MATERIALS} | {"@": "you", "?": "unknown"}
+
+# Display order for the dynamic legend; the ocean groups with the other water glyphs.
+MAP_GLYPH_ORDER = (
+	"_",
+	"~",
+	"=",
+	".",
+	"%",
+	"f",
+	"#",
+	"s",
+	"o",
+	"u",
+	"*",
+	"d",
+	"C",
+	"w",
+	"h",
+	"F",
+	"?",
+)
 
 # nmmo.systems.item.ITEM_TYPE_ID -> name. Keep in sync with item.py.
 ITEM_NAMES = {
@@ -236,6 +261,120 @@ def render_map(tiles: tuple[int, ...]) -> str:
 	return "\n".join(lines)
 
 
+def _glyph_name(glyph: str) -> str:
+	return GLYPH_NAMES.get(glyph, glyph)
+
+
+def _map_legend(rows: Sequence[str]) -> str:
+	present = {glyph for row in rows for glyph in row}
+	symbols = [glyph for glyph in MAP_GLYPH_ORDER if glyph in present]
+	return "@=you " + " ".join(f"{glyph}={_glyph_name(glyph)}" for glyph in symbols)
+
+
+def _map_counts(counter: dict[str, int]) -> str:
+	counts = [
+		f"{name} {counter[MATERIAL_GLYPHS[name]]}"
+		for name in MATERIAL_ORDER
+		if counter.get(MATERIAL_GLYPHS[name], 0) > 0
+	]
+	if counter.get("?", 0) > 0:
+		counts.append(f"unknown {counter['?']}")
+	return ", ".join(counts) or "none"
+
+
+def _direction_text(dr: int, dc: int) -> str:
+	parts = []
+	if dr < 0:
+		parts.append(f"north {abs(dr)}")
+	elif dr > 0:
+		parts.append(f"south {abs(dr)}")
+	if dc < 0:
+		parts.append(f"west {abs(dc)}")
+	elif dc > 0:
+		parts.append(f"east {abs(dc)}")
+	return " ".join(parts) or "here 0"
+
+
+def _map_facts(rows: Sequence[str]) -> list[str]:
+	"""Derived spatial facts the model reads after the grid."""
+	directions = (("north", -1, 0), ("east", 0, 1), ("south", 1, 0), ("west", 0, -1))
+	adjacent = ", ".join(
+		f"{name}={_glyph_name(rows[MAP_RADIUS + dr][MAP_RADIUS + dc])}"
+		for name, dr, dc in directions
+	)
+	diagonals = (
+		("northeast", -1, 1),
+		("southeast", 1, 1),
+		("southwest", 1, -1),
+		("northwest", -1, -1),
+	)
+	diagonal_text = ", ".join(
+		f"{name}={_glyph_name(rows[MAP_RADIUS + dr][MAP_RADIUS + dc])}"
+		for name, dr, dc in diagonals
+	)
+
+	positions: dict[str, list[tuple[int, int]]] = {}
+	for row, line in enumerate(rows):
+		for col, glyph in enumerate(line):
+			if glyph != "@":
+				positions.setdefault(glyph, []).append((row - MAP_RADIUS, col - MAP_RADIUS))
+	nearest: list[str] = []
+	for glyph in [MATERIAL_GLYPHS[name] for name in MATERIAL_ORDER] + ["?"]:
+		points = positions.get(glyph)
+		if not points:
+			continue
+		dr, dc = min(
+			points,
+			key=lambda point: (abs(point[0]) + abs(point[1]), abs(point[0]), abs(point[1])),
+		)
+		nearest.append(f"{_glyph_name(glyph)} {_direction_text(dr, dc)}")
+
+	row_counts: dict[str, int] = {}
+	for col, glyph in enumerate(rows[MAP_RADIUS]):
+		if col != MAP_RADIUS:
+			row_counts[glyph] = row_counts.get(glyph, 0) + 1
+	column_counts: dict[str, int] = {}
+	for row in range(MAP_WIDTH):
+		if row != MAP_RADIUS:
+			glyph = rows[row][MAP_RADIUS]
+			column_counts[glyph] = column_counts.get(glyph, 0) + 1
+	totals: dict[str, int] = {}
+	for row in rows:
+		for glyph in row:
+			if glyph != "@":
+				totals[glyph] = totals.get(glyph, 0) + 1
+
+	two_away = ", ".join(
+		f"{name}={_glyph_name(rows[MAP_RADIUS + 2 * dr][MAP_RADIUS + 2 * dc])}"
+		for name, dr, dc in directions
+	)
+	corners = (
+		("top-left", rows[0][0]),
+		("top-right", rows[0][MAP_WIDTH - 1]),
+		("bottom-left", rows[MAP_WIDTH - 1][0]),
+		("bottom-right", rows[MAP_WIDTH - 1][MAP_WIDTH - 1]),
+	)
+	corner_text = ", ".join(f"{name}={_glyph_name(glyph)}" for name, glyph in corners)
+	nearest_text = ", ".join(nearest)
+
+	return [
+		f"Directly adjacent to @: {adjacent}.",
+		f"Diagonally adjacent to @: {diagonal_text}.",
+		f"Same row as @ (excluding @; zero counts omitted): {_map_counts(row_counts)}.",
+		f"Nearest from @: {nearest_text}.",
+		f"Same column as @ (excluding @; zero counts omitted): {_map_counts(column_counts)}.",
+		f"On the whole map: {_map_counts(totals)}.",
+		f"2 tiles from @: {two_away}.",
+		f"Corners: {corner_text}.",
+	]
+
+
+def render_map_state(tiles: tuple[int, ...]) -> str:
+	"""Render the compact single-string map: legend, 15x15 grid and 8 fact lines."""
+	rows = render_map(tiles).splitlines()
+	return "\n".join([_map_legend(rows), *rows, *_map_facts(rows)])
+
+
 def render_entities(entities: tuple[Entity, ...], limit: int = 20) -> str:
 	"""List entities nearest first, with the action-target index."""
 	if not entities:
@@ -297,8 +436,8 @@ Goal: {task} [{state}]
 Vitals: health={snapshot.health} food={snapshot.food} water={snapshot.water} gold={snapshot.gold}
 Reward last tick: {snapshot.reward:+.3f}
 
-Local map (15x15, {MAP_LEGEND}):
-{render_map(snapshot.tiles)}
+Local map (15x15):
+{render_map_state(snapshot.tiles)}
 
 Entities (bracket = target index for attack/give; d = offset from you):
 {render_entities(snapshot.entities)}
@@ -430,11 +569,7 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 			"complete": bool(snapshot.task_completed),
 		},
 		"reward_last_tick": round(float(snapshot.reward), 3),
-		"map": {
-			"radius": MAP_RADIUS,
-			"legend": MAP_LEGEND,
-			"rows": render_map(snapshot.tiles).splitlines(),
-		},
+		"map": render_map_state(snapshot.tiles),
 		"entities": [entity_state(entity) for entity in snapshot.entities[:entity_limit]],
 		"inventory": [item_state(item) for item in snapshot.inventory],
 		"market": [listing_state(listing) for listing in snapshot.market],

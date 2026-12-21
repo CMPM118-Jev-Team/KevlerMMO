@@ -6,9 +6,9 @@ runner already has — the observation as the model saw it, the exact request
 timing. Nothing is added that could leak the API key: the key lives only in
 ``SystemOneClient`` and never reaches a ``Decision``.
 
-The map rows come from ``render_map``, the same function that produces
-``state.map.rows``, so the grid on screen and the grid the model read cannot
-drift.
+The map rows come from ``render_map``, the same function that produces the
+grid inside ``state.map``, so the grid on screen and the grid the model read
+cannot drift.
 """
 
 from llm_harness.perception import (
