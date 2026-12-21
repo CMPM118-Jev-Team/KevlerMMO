@@ -55,6 +55,14 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
 - (2026-12-15) Fine-tuning Kev-0.8B to beat Jev in Neural MMO: plan-level first,
   then direct control distilled from yaofeng plus DAgger. Blocked on decisions
   about the benchmark, Jev budget, harness permission and the parity target.
+- (2026-12-21) Long or paid runs go through `./mmo job submit --name ...
+  --max-wall ... -- <cmd>` and only bounded `./mmo job wait <id> --timeout 30`
+  polling; the repo OpenCode plugin caps foreground shell timeouts at 300 s and
+  rejects `timeout: 0`, `background: true` and trailing `&`. `RunLog` and
+  `CallRecorder` (`llm_harness/runlog.py`) journal every paid call, checkpoint
+  episodes, enforce call caps, stop on 401/402/403 and resume completed units.
+  Jev evals now require `--max-calls`; canonical script is
+  `scripts/eval_official.py --resume` (artifacts under its `--out-dir`). (2026-12-21)
 - (2026-12-15) yaofeng_200M measured once: 4 PvE episodes, seed 1, weighted
   score 32.28, mean task progress 0.285, mean length 600/1024. Preliminary;
   remeasure over 32 episodes before claiming parity.

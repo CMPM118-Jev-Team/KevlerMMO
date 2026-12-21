@@ -60,7 +60,7 @@ Contents:
 | `analysis`               | Offline result processing                                                                              | `evaluate`, `train`, `train_helper`                                      |
 | `memory_layer`           | Opt-in observation/insight memory: store, events, synthesize, AgentMemory/MemoryEnricher | nothing first-party                                                      |
 | `chat_clients`           | Shared Anthropic/OpenAI/Ollama HTTP adapters injected into memory (and future System 2) | nothing first-party                                                      |
-| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt and decision strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
+| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt and decision strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner, durable run logs (`runlog.py`) | nothing first-party   |
 | `train`                  | Training entry point                                                                                   | `reinforcement_learning`, `train_helper`, `config_utils`, `torch_compat` |
 | `train_helper`           | Replay and training helpers                                                                            | `reinforcement_learning`                                                 |
 | `evaluate`               | Evaluation entry point                                                                                 | `agent_zoo`, `reinforcement_learning`, `train`, `torch_compat`           |
@@ -658,6 +658,12 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
   defaults < agent < debug; missing agent raises `KeyError`.
 - `torch_compat.py` — on import, `torch.load = partial(torch.load, weights_only=False)`.
 - `sitecustomize.py` — installs `rich.traceback` on interpreter startup.
+- `scripts/eval_official.py` — official PvE protocol (seed 1, 4x128x1024),
+  durable per-call/per-tick logs, call caps, fatal 402 stop and `--resume`.
+- `scripts/job.py` (`./mmo job`) — detached supervisor with wall clock, stall
+  watchdog, process-group kill and `runs/jobs/<run-id>/` manifest/log.
+- `llm_harness/runlog.py` — `RunLog`, `CallRecorder`, atomic JSON and fsynced
+  JSONL used by paid/long runs for caps, crash journals and checkpoints.
 
 ### 5.11 `llm_harness/prompts/` (prompt strategies)
 

@@ -3,7 +3,7 @@ from scripts.sync_skills import canonical_skills, parse_frontmatter, pointer_tex
 
 def test_canonical_skills_are_unique_and_described():
 	skills = canonical_skills(repo_root())
-	assert set(skills) == {"setup", "plan-change", "review-change", "ship"}
+	assert set(skills) == {"setup", "plan-change", "review-change", "run-long-job", "ship"}
 	assert all(description for _, description in skills.values())
 
 
