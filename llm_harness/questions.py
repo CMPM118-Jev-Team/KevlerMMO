@@ -108,8 +108,8 @@ def build_questions(snapshot: Snapshot) -> dict[str, dict]:
 	_add(
 		questions,
 		MOVE_QUESTION,
-		"`you` is the @ in the centre of `map.rows`. Which direction should `you` "
-		"step? Only the directions in `legal.move` are possible.",
+		"`you` is the @ in the centre of the 15x15 grid in `map`. Which direction "
+		"should `you` step? Only the directions in `legal.move` are possible.",
 		{
 			direction: "Do not move this tick" if direction == "stay" else f"Step {direction}"
 			for direction in legal.get("move", [])

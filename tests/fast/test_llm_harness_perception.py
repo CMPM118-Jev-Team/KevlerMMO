@@ -1,10 +1,16 @@
 import json
 
 import pytest
-from llm_harness_fixtures import full_menu, full_snapshot, make_snapshot
+from llm_harness_fixtures import full_menu, full_snapshot, make_snapshot, make_tiles
 
+from llm_harness import constants as C
 from llm_harness.perception import (
+	GLYPH_NAMES,
+	GLYPHS,
+	MAP_GLYPH_ORDER,
 	MAP_WIDTH,
+	MATERIAL_GLYPHS,
+	MATERIAL_ORDER,
 	Entity,
 	Item,
 	Listing,
@@ -16,6 +22,7 @@ from llm_harness.perception import (
 	render_entities,
 	render_inventory,
 	render_map,
+	render_map_state,
 	render_market,
 	render_prompt,
 	to_state,
@@ -34,9 +41,103 @@ def test_render_map_marks_self_and_unknown_materials():
 	assert lines[MAP_WIDTH // 2][MAP_WIDTH // 2] == "@"
 
 
+def test_glyphs_are_injective_and_cover_distinct_materials():
+	glyphs = list(GLYPHS.values())
+	assert len(glyphs) == len(set(glyphs))
+	assert GLYPHS[C.VOID] == "_"
+	assert GLYPHS[C.OCEAN] == "="
+	assert GLYPHS[C.WATER] == "~"
+	assert GLYPHS[C.FRAGMENT] == "d"
+	assert GLYPHS[C.FISH] == "F"
+	assert set(MATERIAL_GLYPHS.values()) == set(GLYPHS.values())
+	assert set(MATERIAL_ORDER) == set(GLYPH_NAMES.values()) - {"you", "unknown"}
+	assert set(MAP_GLYPH_ORDER) == set(GLYPHS.values()) | {"?"}
+
+
 def test_render_map_rejects_wrong_length():
 	with pytest.raises(ValueError, match="225 material ids"):
 		render_map((2, 2, 2))
+
+
+def test_render_map_state_has_legend_grid_and_spatial_facts():
+	tiles = make_tiles(
+		{
+			(-1, 0): C.WATER,
+			(0, 1): C.FOLIAGE,
+			(1, 0): C.STONE,
+			(0, -1): C.OCEAN,
+			(-1, 1): C.TREE,
+			(1, 1): C.FRAGMENT,
+			(1, -1): C.FISH,
+			(-1, -1): C.CRYSTAL,
+			(-7, -7): C.VOID,
+			(-7, 7): C.SCRUB,
+			(7, -7): C.WEEDS,
+			(7, 7): C.HERB,
+		}
+	)
+
+	lines = render_map_state(tiles).splitlines()
+
+	assert len(lines) == 1 + MAP_WIDTH + 8
+	assert lines[0] == (
+		"@=you _=void ~=water ==ocean .=grass %=scrub f=foliage #=stone "
+		"*=tree d=fragment C=crystal w=weeds h=herb F=fish"
+	)
+	assert lines[1] == "_.............%"
+	assert lines[7] == "......C~*......"
+	assert lines[8] == "......=@f......"
+	assert lines[9] == "......F#d......"
+	assert lines[15] == "w.............h"
+	assert lines[16:] == [
+		"Directly adjacent to @: north=water, east=foliage, south=stone, west=ocean.",
+		"Diagonally adjacent to @: northeast=tree, southeast=fragment, "
+		"southwest=fish, northwest=crystal.",
+		"Same row as @ (excluding @; zero counts omitted): grass 12, foliage 1, ocean 1.",
+		"Nearest from @: void north 7 west 7, water north 1, grass west 2, "
+		"scrub north 7 east 7, foliage east 1, stone south 1, tree north 1 east 1, "
+		"fragment south 1 east 1, crystal north 1 west 1, weeds south 7 west 7, "
+		"herb south 7 east 7, fish south 1 west 1, ocean west 1.",
+		"Same column as @ (excluding @; zero counts omitted): water 1, grass 12, stone 1.",
+		"On the whole map: void 1, water 1, grass 212, scrub 1, foliage 1, stone 1, "
+		"tree 1, fragment 1, crystal 1, weeds 1, herb 1, fish 1, ocean 1.",
+		"2 tiles from @: north=grass, east=grass, south=grass, west=grass.",
+		"Corners: top-left=void, top-right=scrub, bottom-left=weeds, bottom-right=herb.",
+	]
+
+
+def test_render_map_state_omits_zero_counts():
+	tiles = make_tiles()
+	lines = render_map_state(tiles).splitlines()
+
+	assert lines[18] == "Same row as @ (excluding @; zero counts omitted): grass 14."
+	assert lines[20] == "Same column as @ (excluding @; zero counts omitted): grass 14."
+	assert lines[21] == "On the whole map: grass 224."
+	assert lines[22] == "2 tiles from @: north=grass, east=grass, south=grass, west=grass."
+	assert lines[23] == (
+		"Corners: top-left=grass, top-right=grass, bottom-left=grass, bottom-right=grass."
+	)
+
+
+def test_render_map_state_counts_unknown_tiles():
+	tiles = make_tiles({(-1, 0): 99})
+	lines = render_map_state(tiles).splitlines()
+
+	assert lines[16] == (
+		"Directly adjacent to @: north=unknown, east=grass, south=grass, west=grass."
+	)
+	assert lines[18] == "Same row as @ (excluding @; zero counts omitted): grass 14."
+	assert lines[19] == "Nearest from @: grass west 1, unknown north 1."
+	assert lines[20] == "Same column as @ (excluding @; zero counts omitted): grass 13, unknown 1."
+	assert lines[21] == "On the whole map: grass 223, unknown 1."
+
+
+def test_render_map_state_handles_an_all_unknown_row_and_column():
+	tiles = make_tiles({(0, dc): 99 for dc in range(-7, 8)} | {(dr, 0): 99 for dr in range(-7, 8)})
+	lines = render_map_state(tiles).splitlines()
+
+	assert lines[18] == "Same row as @ (excluding @; zero counts omitted): unknown 14."
+	assert lines[20] == "Same column as @ (excluding @; zero counts omitted): unknown 14."
 
 
 def test_render_entities_keeps_action_index_and_signed_offset():
@@ -76,6 +177,8 @@ def test_render_prompt_contains_goal_vitals_and_option_ids():
 	assert "tick 10/1024, agent 1" in prompt
 	assert "Goal: Eat 3 food. [progress 50%]" in prompt
 	assert "health=100 food=80 water=90 gold=5" in prompt
+	assert "Local map (15x15):" in prompt
+	assert "Directly adjacent to @:" in prompt
 	assert "move:north" in prompt
 	assert "attack:3:melee" in prompt
 
@@ -192,7 +295,11 @@ def test_to_state_is_json_serialisable_and_names_its_parts():
 	assert state["you"] == {"agent_id": 1, "health": 100, "food": 80, "water": 90, "gold": 5}
 	assert state["task"] == {"text": "Eat 3 food.", "progress": 0.5, "complete": False}
 	assert state["reward_last_tick"] == 0.25
-	assert len(state["map"]["rows"]) == MAP_WIDTH
+	assert state["map"] == render_map_state(full_snapshot().tiles)
+	map_lines = state["map"].splitlines()
+	assert len(map_lines) == 1 + MAP_WIDTH + 8
+	assert map_lines[0].startswith("@=you ")
+	assert map_lines[1 + MAP_WIDTH // 2][MAP_WIDTH // 2] == "@"
 	assert state["entities"][0] == {
 		"target": 3,
 		"kind": "player",

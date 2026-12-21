@@ -54,6 +54,7 @@ def test_impassable_matches_nmmo():
 
 def test_glyphs_cover_every_material():
 	assert set(GLYPHS) == {m.index for m in material.All}
+	assert len(set(GLYPHS.values())) == len(GLYPHS)
 
 
 def test_item_names_match_nmmo():
