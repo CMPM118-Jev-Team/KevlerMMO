@@ -37,7 +37,7 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
   (2026-12-20)
 - `policies/yaofeng_200M.pt` unpickles `agent_zoo.yaofeng.policy`; the restored
   compatibility module loads it for `training/collect_yaofeng.py`.
-  `policies/takeru_*.pt` still fail to unpickle. (2026-12-22)
+  `policies/takeru_*.pt` were removed (unpicklable). (2026-12-22)
 - `curriculum_with_embedding.pkl`, `*.metadata.pkl`, `runs/`, `.coverage` and
   `coverage.xml` are generated. Never hand-edit them.
 - `maps/` terrain is cached; `MAP_FORCE_GENERATION = False` means a missing map

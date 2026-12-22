@@ -814,9 +814,9 @@ defaults produce unusable `type=NoneType` / `type=list` flags.
    `add_safe_globals` allowlist alone cannot unpickle our checkpoints).
 3. `train_helper.py` sets `CUBLAS_WORKSPACE_CONFIG` at import;
    `sitecustomize.py` installs rich tracebacks on every interpreter start.
-4. The `takeru` agent module was removed; `yaofeng` is restored as a load-only
-   compatibility module for its historical checkpoints. `takeru` checkpoints in
-   `policies/` still do not unpickle.
+4. The `takeru` agent module and `policies/takeru_*.pt` checkpoints were removed;
+   `yaofeng` is restored as a load-only compatibility module for its historical
+   checkpoints.
 5. Curriculum lists are populated at import time in several modules.
 6. `PLAYER_DEATH_FOG` is inert; nmmo uses `DEATH_FOG_ONSET`.
 7. `MAP_SIZE` is 160 while `MAP_CENTER` is 128; `MAP_BORDER` is 16.
