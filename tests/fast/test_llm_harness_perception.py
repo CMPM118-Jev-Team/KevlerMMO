@@ -59,6 +59,16 @@ def test_render_map_rejects_wrong_length():
 		render_map((2, 2, 2))
 
 
+def test_to_state_reports_the_tile_under_the_self_marker():
+	tiles = [C.GRASS] * (MAP_WIDTH * MAP_WIDTH)
+	center = MAP_WIDTH // 2
+	tiles[center * MAP_WIDTH + center] = C.FOLIAGE
+	snapshot = make_snapshot(tiles=tuple(tiles))
+
+	assert render_map(snapshot.tiles).splitlines()[center][center] == "@"
+	assert to_state(snapshot)["you"]["tile"] == "f"
+
+
 def test_render_map_state_has_legend_grid_and_spatial_facts():
 	tiles = make_tiles(
 		{
@@ -292,7 +302,14 @@ def test_to_state_is_json_serialisable_and_names_its_parts():
 	assert round_tripped == state
 	assert state["tick"] == 10
 	assert state["ticks_left"] == 1014
-	assert state["you"] == {"agent_id": 1, "health": 100, "food": 80, "water": 90, "gold": 5}
+	assert state["you"] == {
+		"agent_id": 1,
+		"health": 100,
+		"food": 80,
+		"water": 90,
+		"gold": 5,
+		"tile": ".",
+	}
 	assert state["task"] == {"text": "Eat 3 food.", "progress": 0.5, "complete": False}
 	assert state["reward_last_tick"] == 0.25
 	assert state["map"] == render_map_state(full_snapshot().tiles)

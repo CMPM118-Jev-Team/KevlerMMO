@@ -60,7 +60,8 @@ Contents:
 | `analysis`               | Offline result processing                                                                              | `evaluate`, `train`, `train_helper`                                      |
 | `memory_layer`           | Opt-in observation/insight memory: store, events, synthesize, AgentMemory/MemoryEnricher | nothing first-party                                                      |
 | `chat_clients`           | Shared Anthropic/OpenAI/Ollama HTTP adapters injected into memory (and future System 2) | nothing first-party                                                      |
-| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt and decision strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner | nothing first-party                                                      |
+| `training`               | Kev training-data collectors, cleaners, samplers and the representative PvE eval (data under gitignored subdirs; see `training/README.md`) | `llm_harness`, `agent_zoo`                                                |
+| `llm_harness`            | System One decision-model harness: state compiler, legal menu, questions, composable prompt and decision strategies, HTTP client, live debug view, nmmo constants, damage preview, in-view paths, plans, plan runner, durable run logs (`runlog.py`) | nothing first-party   |
 | `train`                  | Training entry point                                                                                   | `reinforcement_learning`, `train_helper`, `config_utils`, `torch_compat` |
 | `train_helper`           | Replay and training helpers                                                                            | `reinforcement_learning`                                                 |
 | `evaluate`               | Evaluation entry point                                                                                 | `agent_zoo`, `reinforcement_learning`, `train`, `torch_compat`           |
@@ -638,6 +639,11 @@ All decoders emit the 12 heads in §3.4 with -1e9 masking. `task_size=2048`
 default. Reward wrappers read entity/resources/event state and adjust logits or
 rewards.
 
+`yaofeng/` is a load-only compatibility module matching the historical
+`policies/yaofeng_200M.pt` checkpoint (used by `training/collect_yaofeng.py`);
+it is not a trainable `config.yaml` agent. The start-kit `RewardWrapper.action`
+defaults missing `Sell`/`Move` heads so direct-action callers work.
+
 ### 5.9 `neurips23_evaluation/` and `analysis/`
 
 `heldout_evaluation_task.py` (63 specs) and `sample_evaluation_task.py` (24)
@@ -658,11 +664,34 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
   defaults < agent < debug; missing agent raises `KeyError`.
 - `torch_compat.py` — on import, `torch.load = partial(torch.load, weights_only=False)`.
 - `sitecustomize.py` — installs `rich.traceback` on interpreter startup.
+- `scripts/eval_official.py` — official PvE protocol; the default one episode
+  (`--episodes 1`, seed 1) is the project Kev benchmark, while `--episodes 4`
+  averages the full 4x128x1024 protocol. Durable per-call/per-tick logs, call
+  caps, fatal 402 stop and `--resume`.
+- `scripts/job.py` (`./mmo job`) — detached supervisor with wall clock, stall
+  watchdog, process-group kill and `runs/jobs/<run-id>/` manifest/log.
+- `scripts/download_decision_models.py` (`./mmo download_models`) — mirrors the
+  public Google Drive folder into gitignored `DecisionModels/` (`Kev-base`,
+  `Kev-ft-plan-r13`), skipping files whose size already matches.
+- `llm_harness/runlog.py` — `RunLog`, `CallRecorder`, atomic JSON and fsynced
+  JSONL used by paid/long runs for caps, crash journals and checkpoints.
+- `llm_harness/benchmark.py` — pure 32-agent category-weighted panel selection
+  (`category_for`, `select_panel`, `summarize`) used by the representative eval
+  in `training/eval_representative.py`.
+- `llm_harness/fake_client.py` — deterministic offline `FakeClient` shared by
+  `scripts/play_systemone.py` and the training-data collectors.
+- `llm_harness/env.py` — `HarnessConfig`, `make_env`, `make_tasks`,
+  `load_tasks` (dill-pickled held-out tasks), `make_task_list` and replays.
+- `training/` — tracked Kev pipeline scripts plus pure `training/pipeline.py`
+  (follow-up filtering, dedupe, splits). Data, checkpoints, logs and results
+  live in gitignored subdirectories; see `training/README.md`.
 
 ### 5.11 `llm_harness/prompts/` (prompt strategies)
 
 Pure, nmmo-free prompt generation. `perception.to_state` remains the canonical
-full JSON state; `sections.facts_from_snapshot` wraps it in a `PromptContext`
+full JSON state; it carries `you.tile`, the map glyph of the tile under the
+`@` marker, because `render_map` hides it.
+`sections.facts_from_snapshot` wraps it in a `PromptContext`
 that enrichers may extend. A `PromptStrategy` pairs a `StateRenderer` with a
 mapping of question builders keyed by decision question kind and an ordered
 tuple of `ContextEnricher`s; `build()` returns a
@@ -790,8 +819,9 @@ defaults produce unusable `type=NoneType` / `type=list` flags.
    `add_safe_globals` allowlist alone cannot unpickle our checkpoints).
 3. `train_helper.py` sets `CUBLAS_WORKSPACE_CONFIG` at import;
    `sitecustomize.py` installs rich tracebacks on every interpreter start.
-4. `takeru` and `yaofeng` agent modules were removed; their checkpoints in
-   `policies/` still evaluate via the `neurips23_start_kit` architecture.
+4. The `takeru` agent module and `policies/takeru_*.pt` checkpoints were removed;
+   `yaofeng` is restored as a load-only compatibility module for its historical
+   checkpoints.
 5. Curriculum lists are populated at import time in several modules.
 6. `PLAYER_DEATH_FOG` is inert; nmmo uses `DEATH_FOG_ONSET`.
 7. `MAP_SIZE` is 160 while `MAP_CENTER` is 128; `MAP_BORDER` is 16.

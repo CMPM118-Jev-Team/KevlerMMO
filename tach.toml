@@ -57,5 +57,9 @@ path = "memory_layer"
 depends_on = []
 
 [[modules]]
+path = "training"
+depends_on = ["llm_harness", "agent_zoo"]
+
+[[modules]]
 path = "chat_clients"
 depends_on = []

@@ -78,6 +78,8 @@ are reading.
 | Format and lint pass                             | ruff in pre-commit and `check.py`                                                                      | Hard                                                                |
 | Module dependencies and no cycles                | `tach check` in `check.py`                                                                             | Hard                                                                |
 | Fast tests pass                                  | `pytest tests/fast` in `check.py`                                                                      | Hard                                                                |
+| No unbounded foreground shell or background job  | `.opencode/plugins/run-guard/` caps shell timeout at 300 s and rejects `timeout:0`/background/`&`       | Hard for OpenCode; rule elsewhere                                   |
+| Long and paid runs are bounded and durable       | `scripts/job.py` detached supervisor + `llm_harness/runlog.py` logs/caps/checkpoints; `run-long-job` skill | Wrapper for all agents; agent rule elsewhere                        |
 | Setup verified before work                       | `dev_setup.py --agent` via `SessionStart` (Claude Code); explicit first action for other agents        | Hard for Claude Code; rule elsewhere                                |
 | Changed lines have tests                         | advisory `diff-cover` and the review checklist                                                         | Advisory                                                            |
 | Plan approved before non-trivial work            | `plan-change` skill and the human                                                                      | Advisory                                                            |
@@ -156,9 +158,17 @@ the tasks, arguments and exit codes are identical.
 ./mmo slow_tests               # model/GPU tests, manual
 ./mmo skills                   # regenerate redirects; --check for CI
 ./mmo orient                   # live state + work in flight
+./mmo job submit --name eval --max-wall 3600 -- ./mmo scripts/eval_official.py ...
+./mmo job status <run-id>      # or: ./mmo job wait <run-id> --timeout 30
 ./mmo scripts/play_systemone.py --agents 8 --ticks 100
 ./mmo tach show --web          # dependency graph
 ```
+
+Never run long or credit-spending work in a foreground shell call, with
+`timeout: 0`, or with `background: true`. Submit it through `./mmo job submit`
+and poll with bounded `job wait --timeout 30`; follow the `run-long-job` skill.
+Paid runs require a call cap and durable JSONL logging (`llm_harness/runlog.py`)
+so a crash or billing cutoff leaves resumable data and repeated units are safe.
 
 ## Architecture map
 
@@ -200,6 +210,7 @@ redirected into agent-specific directories by `scripts/sync_skills.py`.
 - `setup` — run the one-command bootstrap and diagnose failures.
 - `plan-change` — produce an implementation plan and wait for approval.
 - `review-change` — review the diff against the checklist without editing.
+- `run-long-job` — submit long or paid work detached with caps, logs and checkpoints.
 - `ship` — run the gate, prepare commits and the PR brief, then stop.
 
 ## Commit and PR format

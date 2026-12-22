@@ -31,6 +31,8 @@ TASKS = {
 	"skills": ["scripts/sync_skills.py"],
 	"setup": ["scripts/dev_setup.py"],
 	"setup_check": ["scripts/dev_setup.py", "--check"],
+	"job": ["scripts/job.py"],
+	"download_models": ["scripts/download_decision_models.py"],
 	"smoke": ["scripts/smoke_llm_env.py"],
 	"play": ["scripts/play_systemone.py"],
 	"eval": ["evaluate.py"],
