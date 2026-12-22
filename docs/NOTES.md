@@ -55,6 +55,12 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
   dynamic legend, 15 glyph rows, then 8 spatial fact lines. All 16 material
   glyphs are injective (`_ ~ = . % f # s o u * d C w h F`). `render_map` still
   returns only the 15-row grid; there is no `map.rows`/`map.legend` dict. (2026-12-20)
+- `render_map` draws `@` over the agent's own tile, so the `full-json` state hid
+  what the agent stood on while the plan runner reads the raw tile: Jev's
+  low-food `stay` was unlearnable for a direct policy (on `f`: 82% stay, 1.5%
+  move; on `.`: 31% stay, 55% move). `to_state` now carries `you.tile` (the map
+  glyph of the tile under `@`); `training/add_standing_tile.py` derives it for
+  old records offline from the nearest window that reveals the tile. (2026-12-19)
 - Direct-action eval agents spawn with an empty inventory and food 100 that
   drops 5/tick, so survival is standing on Foliage (`f`) and the other
   auto-harvest skills; a policy that drifts off foliage starves at tick 25.

@@ -375,6 +375,19 @@ def render_map_state(tiles: tuple[int, ...]) -> str:
 	return "\n".join([_map_legend(rows), *rows, *_map_facts(rows)])
 
 
+def standing_glyph(tiles: tuple[int, ...]) -> str:
+	"""The glyph of the tile the agent stands on, which ``render_map`` hides under ``@``.
+
+	A plan runner reads that tile from the raw observation; a threshold state
+	that only carries the map sees ``@`` there and cannot tell foliage from
+	grass, so the state has to say it.
+	"""
+	expected = MAP_WIDTH * MAP_WIDTH
+	if len(tiles) != expected:
+		raise ValueError(f"standing_glyph expects {expected} material ids, got {len(tiles)}")
+	return GLYPHS.get(int(tiles[MAP_RADIUS * MAP_WIDTH + MAP_RADIUS]), "?")
+
+
 def render_entities(entities: tuple[Entity, ...], limit: int = 20) -> str:
 	"""List entities nearest first, with the action-target index."""
 	if not entities:
@@ -562,6 +575,7 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 			"food": snapshot.food,
 			"water": snapshot.water,
 			"gold": snapshot.gold,
+			"tile": standing_glyph(snapshot.tiles),
 		},
 		"task": {
 			"text": snapshot.task_text.strip(),

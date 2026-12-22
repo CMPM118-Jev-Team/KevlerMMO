@@ -686,7 +686,9 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
 ### 5.11 `llm_harness/prompts/` (prompt strategies)
 
 Pure, nmmo-free prompt generation. `perception.to_state` remains the canonical
-full JSON state; `sections.facts_from_snapshot` wraps it in a `PromptContext`
+full JSON state; it carries `you.tile`, the map glyph of the tile under the
+`@` marker, because `render_map` hides it.
+`sections.facts_from_snapshot` wraps it in a `PromptContext`
 that enrichers may extend. A `PromptStrategy` pairs a `StateRenderer` with a
 mapping of question builders keyed by decision question kind and an ordered
 tuple of `ContextEnricher`s; `build()` returns a
