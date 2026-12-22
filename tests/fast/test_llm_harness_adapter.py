@@ -153,14 +153,34 @@ def test_copies_of_a_listing_do_not_push_others_off_the_market(tmp_path):
 	put_up(nmmo_item.Hat(env.realm, 1), 3)
 	obs, *_ = env.step({})
 	assert len(env.obs[2].market.values) >= 11
-	assert len(_market(env.obs[2], 50, 2)) == 3
+	buyable = obs[2]["ActionTargets"]["Buy"]["MarketItem"]
+	assert len(_market(env.obs[2], buyable)) == 3
 	# a limit below the number of copies: it used to return two of the rations at 1 gold
-	assert [(row.name, row.price) for row in _market(env.obs[2], 50, 2, limit=2)] == [
+	assert [(row.name, row.price) for row in _market(env.obs[2], buyable, limit=2)] == [
 		("ration", 1),
 		("ration", 2),
 	]
 	view = snapshot(env, 2, obs)
 	assert [row.price for row in view.market] == [1, 2, 3]
+	assert [o.args["MarketItem"] for o in view.options if o.head == "Buy"] == [
+		row.index for row in view.market
+	]
+
+
+def test_a_full_inventory_shows_only_listings_it_can_still_buy(tmp_path):
+	env, _ = make_small_game(tmp_path)
+	buyer, seller = env.realm.players[2], env.realm.players[1]
+	buyer.gold.update(50)
+	buyer.inventory.receive(nmmo_item.Arrow(env.realm, 1))
+	while len(buyer.inventory.items) < env.config.ITEM_INVENTORY_CAPACITY:
+		buyer.inventory.receive(nmmo_item.Ration(env.realm, 1))
+	for item, price in ((nmmo_item.Hat(env.realm, 1), 1), (nmmo_item.Arrow(env.realm, 1), 2)):
+		seller.inventory.receive(item)
+		env.realm.exchange.sell(seller, item, price, env.realm.tick)
+	obs, *_ = env.step({})
+	view = snapshot(env, 2, obs)
+	# a full inventory can only take more of the arrows it already stacks, not the hat
+	assert [(row.name, row.price) for row in view.market] == [("arrow", 2)]
 	assert [o.args["MarketItem"] for o in view.options if o.head == "Buy"] == [
 		row.index for row in view.market
 	]

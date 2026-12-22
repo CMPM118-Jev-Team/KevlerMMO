@@ -66,7 +66,7 @@ def snapshot(
 	held = _held_style(me_live.equipment.held.item) if me_live else "melee"
 	entities = _entities(env, view, me)
 	gold = int(me.gold)
-	market = _market(view, gold, int(me.id))
+	market = _market(view, agent_obs["ActionTargets"].get("Buy", {}).get("MarketItem"))
 	task = _task(env, agent_id)
 	if task_text is None:
 		task_text = describe_task(*task_kind(task)) if task else ""
@@ -272,18 +272,19 @@ def _sales(finished: list[_Listing], limit: int = 8) -> tuple[Sale, ...]:
 	return tuple(Sale(*key, *count) for key, count in list(counts.items())[:limit])
 
 
-def _market(view, gold: int, my_id: int, limit: int = 12) -> tuple[Listing, ...]:
-	"""The cheapest listings the agent can buy: affordable, and not its own. Of those with
-	the same item, level and price only the largest stack is kept, so copies do not push
-	other listings past the limit."""
-	if view.market is None:
+def _market(view, buyable, limit: int = 12) -> tuple[Listing, ...]:
+	"""The cheapest listings the agent can buy now, by nmmo's buy mask: affordable, not its
+	own, and none while in combat or, with a full inventory, only ammo it already stacks.
+	Of those with the same item, level and price only the largest stack is kept, so copies
+	do not push other listings past the limit."""
+	if view.market is None:  # no exchange, so no buy mask either
 		return ()
 	skill = view._item_skill()  # item type -> the agent's level in the skill it needs
 	rows = []
 	for index in range(view.market.len):
 		row = view.market.values[index]
 		price = int(row[ITEM_COLS["listed_price"]])
-		if price <= 0 or price > gold or int(row[ITEM_COLS["owner_id"]]) == my_id:
+		if not buyable[index]:
 			continue
 		rows.append((price, -int(row[ITEM_COLS["quantity"]]), index, row))
 	found: dict[tuple[int, int, int], Listing] = {}
