@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Run the official PvE eval protocol with a harness policy (Jev or Kev).
 
+The default one-episode run (`--episodes 1 --seed 1`) is the project Kev
+benchmark; pass `--episodes 4` for the averaged full 4x128x1024 protocol.
+
 Mirrors evaluate.py:
 - EvalConfig(EVAL_TASK_FILE, "pve"), 128 agents, 1024 ticks, maps/pve_eval
 - held-out curriculum sampling through AgentTraining
@@ -58,7 +61,9 @@ KEV_URL = "http://127.0.0.1:8008"
 def parse_args(argv=None):
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--policy", choices=["jev", "kev"], required=True)
-	parser.add_argument("--episodes", type=int, default=4)
+	parser.add_argument(
+		"--episodes", type=int, default=1, help="episodes to average (default 1 = benchmark)"
+	)
 	parser.add_argument("--seed", type=int, default=1)
 	parser.add_argument("--decision-strategy", choices=["direct", "plan"], default="plan")
 	parser.add_argument("--base-url", default=None)

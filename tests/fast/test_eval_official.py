@@ -8,6 +8,17 @@ import pytest
 from scripts import eval_official
 
 
+def test_parse_args_defaults_to_one_episode():
+	args = eval_official.parse_args(["--policy", "kev", "--out-dir", "runs/x"])
+	assert args.episodes == 1
+	assert (
+		eval_official.parse_args(
+			["--policy", "kev", "--out-dir", "runs/x", "--episodes", "4"]
+		).episodes
+		== 4
+	)
+
+
 def test_parse_args_rejects_nonpositive_episodes():
 	with pytest.raises(SystemExit) as caught:
 		eval_official.parse_args(["--policy", "kev", "--out-dir", "runs/x", "--episodes", "0"])

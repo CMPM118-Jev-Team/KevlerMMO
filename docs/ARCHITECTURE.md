@@ -658,8 +658,10 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
   defaults < agent < debug; missing agent raises `KeyError`.
 - `torch_compat.py` — on import, `torch.load = partial(torch.load, weights_only=False)`.
 - `sitecustomize.py` — installs `rich.traceback` on interpreter startup.
-- `scripts/eval_official.py` — official PvE protocol (seed 1, 4x128x1024),
-  durable per-call/per-tick logs, call caps, fatal 402 stop and `--resume`.
+- `scripts/eval_official.py` — official PvE protocol; the default one episode
+  (`--episodes 1`, seed 1) is the project Kev benchmark, while `--episodes 4`
+  averages the full 4x128x1024 protocol. Durable per-call/per-tick logs, call
+  caps, fatal 402 stop and `--resume`.
 - `scripts/job.py` (`./mmo job`) — detached supervisor with wall clock, stall
   watchdog, process-group kill and `runs/jobs/<run-id>/` manifest/log.
 - `llm_harness/runlog.py` — `RunLog`, `CallRecorder`, atomic JSON and fsynced
