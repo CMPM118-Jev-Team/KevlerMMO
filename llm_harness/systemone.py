@@ -11,6 +11,7 @@ in the ``Authorization`` header. It is never logged, echoed or included in an
 exception message.
 """
 
+import http.client
 import json
 import os
 import random
@@ -133,8 +134,12 @@ class SystemOneClient:
 				status, body, response_headers = self._transport(
 					url, headers, payload, self.timeout
 				)
-			except urllib.error.URLError as exc:
-				last_error = SystemOneError(f"could not reach {url}: {exc.reason}")
+			except (OSError, http.client.HTTPException) as exc:
+				# urllib wraps only a failure to send in URLError. A timeout or a dropped
+				# connection while the reply is read comes out bare (TimeoutError,
+				# RemoteDisconnected, IncompleteRead), so it is caught and retried too.
+				reason = exc.reason if isinstance(exc, urllib.error.URLError) else repr(exc)
+				last_error = SystemOneError(f"could not reach {url}: {reason}")
 			else:
 				latency_ms = (time.perf_counter() - started) * 1000
 				if status == 200:

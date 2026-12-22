@@ -20,7 +20,6 @@ from llm_harness.perception import (
 	describe_entity,
 	describe_item,
 	describe_listing,
-	is_full_product,
 	offset_text,
 	usable_items,
 )
@@ -45,11 +44,11 @@ ONE_TICK = ("use", "trade")  # plan kinds that are a single action
 PLAN_QUESTION = "plan"
 WAIT = "stay"  # the answer that keeps the agent where it is
 
+SELL_PRICE = "sell_price"
 SELL_PRICE_GUIDANCE = (
 	"`your_sales` counts how your earlier listings at each price went. If an item went "
-	"unsold at a price above 1 gold, ask for less than that price; if it sold, ask for "
-	"the same or a little more. If it went unsold at 1 gold, try another item or wait "
-	"rather than relisting it."
+	"unsold at a price, ask for less than that price; if it sold, ask for the same or a "
+	"little more. 1 gold is the lowest possible price."
 )
 
 # trade plan ids are "<type>:<detail>[:<detail>]": the plan-question text for the type, and
@@ -59,10 +58,13 @@ TRADES = {
 		f"List an item for sale (it sells only if someone buys it within {C.LISTING_TICKS} ticks)",
 		(
 			("sell_item", "Which item should `you` sell?"),
-			("sell_price", f"For how much gold? {SELL_PRICE_GUIDANCE}"),
+			(SELL_PRICE, f"For how much gold? {SELL_PRICE_GUIDANCE}"),
 		),
 	),
-	"buy": ("Buy an item from the market", (("buy_listing", "Which listing should `you` buy?"),)),
+	"buy": (
+		"Buy an item from the market (a listing's price covers its whole `quantity`)",
+		(("buy_listing", "Which listing should `you` buy?"),),
+	),
 	"give": (
 		"Give an item to someone",
 		(("give_item", "Which item should `you` give?"), ("give_to", "Who should get it?")),
@@ -138,50 +140,45 @@ def plan_questions(menu: tuple[Plan, ...]) -> dict[str, dict]:
 	}
 	for group, members in groups.items():
 		for i, (name, text) in enumerate(TRADES[group][1], start=1):
-			answers = {p.plan_id.split(":")[i]: p.labels[i - 1] for p in members}
-			if len(answers) > 1:
-				questions[name] = {
-					"type": "choice",
-					"instructions": text,
-					"criteria": answers,
-				}
+			answers: dict[str, dict[str, str]] = {}
+			for p in members:
+				criteria = answers.setdefault(_question(name, p), {})
+				criteria[p.plan_id.split(":")[i]] = p.labels[i - 1]
+			questions |= {
+				question: {"type": "choice", "instructions": text, "criteria": criteria}
+				for question, criteria in answers.items()
+				if len(criteria) > 1
+			}
 	return questions
 
 
 def resolve_plan(answers: dict[str, str | None], menu: tuple[Plan, ...]) -> str | None:
-	"""The plan id the answers pick, or None when they do not make an offered plan."""
+	"""The plan id the answers pick, or None when they do not make an offered plan.
+	``answers`` has every question that was asked, with None for one left unanswered."""
 	choice = answers.get(PLAN_QUESTION)
 	members = _trade_groups(menu).get(choice)
 	if members is None:
 		return choice if choice == WAIT or choice in {p.plan_id for p in menu} else None
-	for i, (name, _) in enumerate(TRADES[choice][1], start=1):
-		values = {p.plan_id.split(":")[i] for p in members}
-		value = next(iter(values)) if len(values) == 1 else answers.get(name)
-		members = [p for p in members if p.plan_id.split(":")[i] == value]
-	return members[0].plan_id if members else None
+	for plan in members:
+		details = zip(TRADES[choice][1], plan.plan_id.split(":")[1:], strict=True)
+		if all(answers.get(_question(name, plan), part) == part for (name, _), part in details):
+			return plan.plan_id
+	return None
 
 
 def _trade_groups(menu: tuple[Plan, ...]) -> dict[str, list[Plan]]:
-	"""Trade plans by type, for the types with two or more plans that form a full
-	Cartesian product over their follow-up details.
-
-	Only a Cartesian product lets independent follow-up answers always name an offered
-	plan. An asymmetric group stays in the plan question as individual plans instead.
-	"""
+	"""Trade plans by type, for the types with two or more plans."""
 	groups: dict[str, list[Plan]] = {}
 	for plan in menu:
-		if plan.kind == "trade" and plan.plan_id.split(":")[0] in TRADES:
+		if plan.kind == "trade":
 			groups.setdefault(plan.plan_id.split(":")[0], []).append(plan)
-	return {
-		group: members
-		for group, members in groups.items()
-		if len(members) > 1 and _is_cartesian(members)
-	}
+	return {group: members for group, members in groups.items() if len(members) > 1}
 
 
-def _is_cartesian(members: list[Plan]) -> bool:
-	"""True when the plans cover every combination of their detail values."""
-	return is_full_product(plan.plan_id.split(":")[1:] for plan in members)
+def _question(name: str, plan: Plan) -> str:
+	"""The follow-up question that covers ``plan``: the price has one per item, because
+	each item has its own prices left."""
+	return f"{name}_{plan.plan_id.split(':')[1]}" if name == SELL_PRICE else name
 
 
 def _steps(n: int) -> str:

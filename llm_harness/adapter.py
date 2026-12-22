@@ -24,13 +24,12 @@ ITEM_COLS = ItemState.State.attr_name_to_col
 
 @dataclass
 class _Listing:
-	"""One LIST_ITEM event and whether a matching BUY_ITEM has closed it."""
+	"""One LIST_ITEM event and whether the item was bought."""
 
 	seller: int
 	tick: int
 	type_id: int
 	level: int
-	quantity: int
 	price: int
 	sold: bool = False
 
@@ -67,7 +66,7 @@ def snapshot(
 	held = _held_style(me_live.equipment.held.item) if me_live else "melee"
 	entities = _entities(env, view, me)
 	gold = int(me.gold)
-	market = _market(view, gold, int(me.id))
+	market = _market(view, agent_obs["ActionTargets"].get("Buy", {}).get("MarketItem"))
 	task = _task(env, agent_id)
 	if task_text is None:
 		task_text = describe_task(*task_kind(task)) if task else ""
@@ -76,6 +75,7 @@ def snapshot(
 	if task_completed is None:
 		task_completed = task.completed if task else False
 	inventory = _inventory(view)
+	finished = _finished_listings(env.realm, int(me.id))
 	options = options_from_masks(
 		agent_obs["ActionTargets"],
 		targets=[entity.index for entity in entities],
@@ -83,7 +83,7 @@ def snapshot(
 		item_kinds={
 			i.slot: (i.type_id, i.level, i.quantity, i.equipped, i.listed_price) for i in inventory
 		},
-		listing_kinds={row.index: (row.type_id, row.level, row.price) for row in market},
+		failed_prices=_failed_prices(finished, inventory),
 	)
 
 	return Snapshot(
@@ -105,7 +105,7 @@ def snapshot(
 		options=options,
 		history=tuple(history),
 		held_style=held,
-		sales=_sales(env.realm, int(me.id)),
+		sales=_sales(finished),
 	)
 
 
@@ -213,8 +213,9 @@ def _market_history(realm):
 	nmmo appends event rows and never removes them, so reading only rows added since the
 	last call avoids rescanning the episode event log per tick. The cache is per realm and
 	rebuilds when ``reset`` replaces the table's id allocator; a table expansion replaces
-	``_data`` but keeps the allocator. A buy closes the latest listing of its item id only
-	when the type, level, quantity, price and listing tick window all match.
+	``_data`` but keeps the allocator. nmmo only lets a listed item be bought, so a buy
+	always closes the latest listing of its item id. Do not compare quantities: a listed
+	stack can grow before it is bought.
 	"""
 	events, col = realm.datastore, realm.event_log.attr_to_col
 	table = events.table("Event")
@@ -237,67 +238,70 @@ def _market_history(realm):
 				tick=int(row[col["tick"]]),
 				type_id=int(row[col["item_type"]]),
 				level=int(row[col["level"]]),
-				quantity=int(row[col["quantity"]]),
 				price=int(row[col["price"]]),
 			)
 			state["listings"].setdefault(listing.seller, []).append(listing)
 			state["latest"][int(row[col["item_id"]])] = listing
 		elif event == EventCode.BUY_ITEM:
-			listing = state["latest"].get(int(row[col["item_id"]]))
-			if listing is not None and not listing.sold and _matches_sale(listing, row, col):
-				listing.sold = True
+			state["latest"][int(row[col["item_id"]])].sold = True
 	state["next_row"] = max(state["next_row"], end + 1)
 	return state["listings"]
 
 
-def _matches_sale(listing: _Listing, row, col) -> bool:
-	"""True when a BUY_ITEM row closes ``listing`` with matching fields in its window."""
-	buy_tick = int(row[col["tick"]])
-	return (
-		1 <= buy_tick - listing.tick <= LISTING_TICKS
-		and int(row[col["ent_id"]]) != listing.seller
-		and int(row[col["item_type"]]) == listing.type_id
-		and int(row[col["level"]]) == listing.level
-		and int(row[col["quantity"]]) == listing.quantity
-		and int(row[col["price"]]) == listing.price
-	)
-
-
-def _sales(realm, my_id: int, limit: int = 8) -> tuple[Sale, ...]:
-	"""How the agent's finished listings went, counted per item, level and price, latest
-	first. Read from nmmo's event log: a sale is a BUY_ITEM matching the listing while it
-	was up. Buy executes before Sell in nmmo, so a listing cannot be bought on its own
-	tick; buys must land at listing tick +1 through +LISTING_TICKS. Listings that are
-	still up are left out."""
+def _finished_listings(realm, my_id: int) -> list[_Listing]:
+	"""The agent's listings that sold or ran out, latest first."""
 	listed = _market_history(realm).get(my_id, ())
-	if not listed:
-		return ()
+	done = [x for x in listed if x.sold or realm.tick - x.tick >= LISTING_TICKS]
+	return sorted(done, key=lambda listing: -listing.tick)
+
+
+def _failed_prices(finished: list[_Listing], inventory: Sequence[Item]) -> dict[int, int]:
+	"""By slot, the price its item (type and level) last went unsold at. An item whose
+	latest listing sold has none, so a sale brings the price back."""
+	latest = {(x.type_id, x.level): x for x in reversed(finished)}
+	found = {i.slot: latest.get((i.type_id, i.level)) for i in inventory}
+	return {slot: x.price for slot, x in found.items() if x and not x.sold}
+
+
+def _sales(finished: list[_Listing], limit: int = 8) -> tuple[Sale, ...]:
+	"""How the finished listings went, counted per item, level and price, latest first."""
 	counts: dict[tuple[int, int, int], list[int]] = {}
-	for listing in sorted(listed, key=lambda listing: -listing.tick):
-		if not listing.sold and realm.tick - listing.tick < LISTING_TICKS:
-			continue
+	for listing in finished:
 		key = (listing.type_id, listing.level, listing.price)
 		counts.setdefault(key, [0, 0])[0 if listing.sold else 1] += 1
 	return tuple(Sale(*key, *count) for key, count in list(counts.items())[:limit])
 
 
-def _market(view, gold: int, my_id: int, limit: int = 12) -> tuple[Listing, ...]:
-	"""The cheapest listings the agent can buy: affordable, and not its own."""
-	if view.market is None:
+def _market(view, buyable, limit: int = 12) -> tuple[Listing, ...]:
+	"""The cheapest listings the agent can buy now, by nmmo's buy mask: affordable, not its
+	own, and none while in combat or, with a full inventory, only ammo it already stacks.
+	Of those with the same item, level and price only the largest stack is kept, so copies
+	do not push other listings past the limit."""
+	if view.market is None:  # no exchange, so no buy mask either
 		return ()
-	listings = []
+	skill = view._item_skill()  # item type -> the agent's level in the skill it needs
+	rows = []
 	for index in range(view.market.len):
 		row = view.market.values[index]
 		price = int(row[ITEM_COLS["listed_price"]])
-		if price <= 0 or price > gold or int(row[ITEM_COLS["owner_id"]]) == my_id:
+		if not buyable[index]:
 			continue
-		listings.append(
-			Listing(
-				index=index,
-				type_id=int(row[ITEM_COLS["type_id"]]),
-				level=int(row[ITEM_COLS["level"]]),
-				price=price,
-			)
-		)
-	listings.sort(key=lambda listing: (listing.price, listing.index))
-	return tuple(listings[:limit])
+		rows.append((price, -int(row[ITEM_COLS["quantity"]]), index, row))
+	found: dict[tuple[int, int, int], Listing] = {}
+	for price, stack, index, row in sorted(rows, key=lambda r: r[:3]):
+		kind = (int(row[ITEM_COLS["type_id"]]), int(row[ITEM_COLS["level"]]), price)
+		usable = kind[1] <= skill[kind[0]]
+		found.setdefault(kind, Listing(index, *kind, -stack, _effect(row), usable))
+	return tuple(found.values())[:limit]
+
+
+def _effect(row) -> str:
+	"""What one of this item gives when equipped, eaten or drunk, from its observed stats."""
+	stat = {name: int(row[col]) for name, col in ITEM_COLS.items()}
+	gains = [(stat[f"{style}_attack"], f"{style} attack") for style in STYLES]
+	gains += [
+		(stat["melee_defense"], "defense"),  # nmmo gives every style the same defense
+		(stat["health_restore"], "health"),
+		(stat["resource_restore"], "food and water"),
+	]
+	return ", ".join(f"+{n} {name}" for n, name in gains if n)

@@ -14,7 +14,7 @@ questions point at (``you.health``, ``legal.move``, ``task.text``).
 ``render_prompt`` is the same information as prose, for humans reading a log.
 """
 
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from llm_harness import constants as C
@@ -162,12 +162,17 @@ class Sale:
 
 @dataclass(frozen=True)
 class Listing:
-	"""One affordable market row."""
+	"""One affordable market row. ``price`` buys the whole stack of ``quantity``;
+	``effect`` is what one of the item gives, and ``usable`` whether the agent's skill
+	level is high enough to use it."""
 
 	index: int
 	type_id: int
 	level: int
 	price: int
+	quantity: int = 1
+	effect: str = ""
+	usable: bool = True
 
 	@property
 	def name(self) -> str:
@@ -239,8 +244,14 @@ def describe_item(item: Item) -> str:
 
 
 def describe_listing(listing: Listing) -> str:
-	"""One line naming a market listing and its price."""
-	return f"{listing.name} level {listing.level} for {listing.price} gold"
+	"""One line naming a market listing: the stack, what it does, its price, and whether
+	the agent can use it."""
+	effect = f", {listing.effect}" if listing.effect else ""
+	unusable = "" if listing.usable else ", your level is too low to use it"
+	return (
+		f"{listing.name} level {listing.level}, quantity {listing.quantity}{effect}, "
+		f"for {listing.price} gold in total{unusable}"
+	)
 
 
 def render_map(tiles: tuple[int, ...]) -> str:
@@ -410,11 +421,7 @@ def render_market(market: tuple[Listing, ...], gold: int, limit: int = 8) -> str
 	)
 	if not affordable:
 		return "nothing you can afford"
-	rows = [
-		f"[{listing.index}] {listing.name} lvl={listing.level} price={listing.price}g"
-		for listing in affordable[:limit]
-	]
-	return "\n".join(rows)
+	return "\n".join(f"[{row.index}] {describe_listing(row)}" for row in affordable[:limit])
 
 
 def render_options(options: tuple[Option, ...]) -> str:
@@ -457,35 +464,15 @@ Legal actions (one per head per tick):
 Respond with JSON only: {{"actions": ["<option id>", ...]}}. Use [] to stay put."""
 
 
-def is_full_product(rows: Iterable[Sequence[Hashable]]) -> bool:
-	"""True when ``rows`` are the distinct Cartesian product of their columns."""
-	rows = [tuple(row) for row in rows]
-	if not rows:
-		return False
-	columns = len(rows[0])
-	if any(len(row) != columns for row in rows) or len(set(rows)) != len(rows):
-		return False
-	combinations = 1
-	for index in range(columns):
-		combinations *= len({row[index] for row in rows})
-	return combinations == len(rows)
-
-
-def _require_product(head: str, group: Sequence[Option]) -> None:
-	"""Reject a factored group that does not offer every combination of its parts."""
-	if not is_full_product(option.option_id.split(":")[1:] for option in group):
-		raise ValueError(f"{head} options must cover the full product of their parts")
-
-
 def legal_view(options: tuple[Option, ...]) -> dict:
 	"""The legal menu, grouped the way the questions ask about it.
 
 	One representation feeds both ``to_state`` and ``llm_harness.questions``,
 	so the state the model reads and the criteria it answers cannot drift.
-	Attack, sell, give and give-gold are full products of independent details,
-	so they are listed as their target/slot/price/style values rather than every
-	combination; a non-product menu raises because the questions cannot express
-	it. Empty groups are omitted: a question is only asked when it has options.
+	Attack, give and give-gold are full products of independent details, so they are
+	listed as their target/slot/price/style values rather than every combination. Sell
+	lists each slot's own prices. Empty groups are omitted: a question is only asked
+	when it has options.
 	"""
 	view: dict[str, object] = {}
 	move = [option.option_id.split(":")[1] for option in options if option.head == "Move"]
@@ -494,7 +481,6 @@ def legal_view(options: tuple[Option, ...]) -> dict:
 
 	attacks = [option for option in options if option.head == "Attack"]
 	if attacks:
-		_require_product("attack", attacks)
 		targets = sorted({option.args["Target"] for option in attacks})
 		styles = sorted({option.option_id.split(":")[2] for option in attacks})
 		view["attack_targets"] = targets
@@ -510,11 +496,11 @@ def legal_view(options: tuple[Option, ...]) -> dict:
 
 	sell = [option for option in options if option.head == "Sell"]
 	if sell:
-		_require_product("sell", sell)
-		view["sell"] = {
-			"slots": sorted({option.args["InventoryItem"] for option in sell}),
-			"gold": sorted({int(option.option_id.split(":")[2]) for option in sell}),
-		}
+		prices: dict[str, list[int]] = {}
+		for option in sell:
+			_, slot, gold = option.option_id.split(":")
+			prices.setdefault(slot, []).append(int(gold))
+		view["sell"] = prices
 
 	buy = [option.args["MarketItem"] for option in options if option.head == "Buy"]
 	if buy:
@@ -522,7 +508,6 @@ def legal_view(options: tuple[Option, ...]) -> dict:
 
 	give = [option for option in options if option.head == "Give"]
 	if give:
-		_require_product("give", give)
 		view["give"] = {
 			"slots": sorted({option.args["InventoryItem"] for option in give}),
 			"targets": sorted({option.args["Target"] for option in give}),
@@ -530,7 +515,6 @@ def legal_view(options: tuple[Option, ...]) -> dict:
 
 	give_gold = [option for option in options if option.head == "GiveGold"]
 	if give_gold:
-		_require_product("give_gold", give_gold)
 		view["give_gold"] = {
 			"targets": sorted({option.args["Target"] for option in give_gold}),
 			"gold": sorted({int(option.option_id.split(":")[2]) for option in give_gold}),
@@ -624,5 +608,8 @@ def listing_state(listing: Listing) -> dict:
 		"buy_index": listing.index,
 		"item": listing.name,
 		"level": listing.level,
+		"quantity": listing.quantity,
+		"effect": listing.effect,
+		"usable": listing.usable,
 		"price": listing.price,
 	}

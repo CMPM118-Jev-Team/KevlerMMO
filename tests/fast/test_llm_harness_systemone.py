@@ -1,4 +1,6 @@
+import http.client
 import json
+import socket
 import urllib.error
 
 import pytest
@@ -146,6 +148,35 @@ def test_retries_a_network_error_then_succeeds():
 
 	assert len(transport.calls) == 2
 	assert response.choice("action") == "move"
+
+
+@pytest.mark.parametrize(
+	"error",
+	[
+		TimeoutError("timed out"),
+		http.client.RemoteDisconnected("Remote end closed connection without response"),
+		http.client.IncompleteRead(b"{"),
+	],
+)
+def test_retries_an_error_while_the_reply_is_read(error):
+	transport = FakeTransport(error, ok())
+
+	response = client(transport).system_one(STATE, QUESTIONS)
+
+	assert len(transport.calls) == 2
+	assert response.choice("action") == "move"
+
+
+def test_a_server_that_never_answers_is_a_system_one_error():
+	# The real transport: the socket accepts the connection but never replies.
+	with socket.create_server(("127.0.0.1", 0), backlog=4) as server:
+		url = f"http://127.0.0.1:{server.getsockname()[1]}"
+		silent = SystemOneClient("test-key", base_url=url, timeout=0.2, max_retries=1, backoff=0.0)
+
+		with pytest.raises(SystemOneError, match="timed out") as caught:
+			silent.system_one(STATE, QUESTIONS)
+
+	assert "test-key" not in str(caught.value)
 
 
 def test_gives_up_after_the_retry_budget():

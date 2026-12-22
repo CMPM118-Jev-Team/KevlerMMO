@@ -159,12 +159,16 @@ def test_render_market_filters_by_gold_and_sorts_by_price():
 	market = (
 		Listing(0, 5, 2, 50),
 		Listing(1, 6, 1, 3),
-		Listing(2, 7, 1, 10),
+		Listing(2, 14, 4, 10, quantity=20, effect="+45 range attack", usable=False),
 	)
 
 	lines = render_market(market, gold=10).splitlines()
 
-	assert lines == ["[1] bow lvl=1 price=3g", "[2] wand lvl=1 price=10g"]
+	assert lines == [
+		"[1] bow level 1, quantity 1, for 3 gold in total",
+		"[2] arrow level 4, quantity 20, +45 range attack, for 10 gold in total, "
+		"your level is too low to use it",
+	]
 
 
 def test_render_market_handles_nothing_affordable():
@@ -224,57 +228,19 @@ def test_legal_view_groups_every_head():
 	assert view["attack_styles"] == ["melee", "range"]
 	assert view["use"] == [0]
 	assert view["destroy"] == [0]
-	assert view["sell"] == {"slots": [0], "gold": [10, 50]}
+	assert view["sell"] == {"0": [10, 50]}
 	assert view["buy"] == [4, 6]
 	assert view["give"] == {"slots": [0], "targets": [3, 5]}
 	assert view["give_gold"] == {"targets": [3, 5], "gold": [1]}
 
 
-def test_legal_view_factors_sell_prices_instead_of_the_cartesian_product():
+def test_legal_view_lists_each_slot_s_own_sell_prices():
 	options = tuple(
-		Option(f"sell:0:{gold}", "Sell", {"InventoryItem": 0, "Price": gold - 1})
-		for gold in range(1, 13)
+		Option(f"sell:{slot}:{gold}", "Sell", {"InventoryItem": slot, "Price": gold - 1})
+		for slot, gold in ((0, 1), (0, 8), (3, 1), (3, 5), (3, 8))
 	)
 
-	assert legal_view(options)["sell"] == {"slots": [0], "gold": list(range(1, 13))}
-
-
-@pytest.mark.parametrize(
-	("head", "options"),
-	[
-		(
-			"attack",
-			(
-				Option("attack:3:melee", "Attack", {"Style": 0, "Target": 3}),
-				Option("attack:5:range", "Attack", {"Style": 1, "Target": 5}),
-			),
-		),
-		(
-			"sell",
-			(
-				Option("sell:0:1", "Sell", {"InventoryItem": 0, "Price": 0}),
-				Option("sell:1:2", "Sell", {"InventoryItem": 1, "Price": 1}),
-			),
-		),
-		(
-			"give",
-			(
-				Option("give:0:3", "Give", {"InventoryItem": 0, "Target": 3}),
-				Option("give:1:5", "Give", {"InventoryItem": 1, "Target": 5}),
-			),
-		),
-		(
-			"give_gold",
-			(
-				Option("give_gold:3:1", "GiveGold", {"Price": 0, "Target": 3}),
-				Option("give_gold:5:2", "GiveGold", {"Price": 1, "Target": 5}),
-			),
-		),
-	],
-)
-def test_legal_view_rejects_an_asymmetric_product(head, options):
-	with pytest.raises(ValueError, match=f"{head} options must cover the full product"):
-		legal_view(options)
+	assert legal_view(options)["sell"] == {"0": [1, 8], "3": [1, 5, 8]}
 
 
 def test_legal_view_omits_empty_heads():
@@ -314,7 +280,15 @@ def test_to_state_is_json_serialisable_and_names_its_parts():
 	assert state["inventory"] == [
 		{"slot": 0, "item": "ration", "level": 1, "quantity": 2, "equipped": False}
 	]
-	assert state["market"][0] == {"buy_index": 4, "item": "spear", "level": 3, "price": 4}
+	assert state["market"][0] == {
+		"buy_index": 4,
+		"item": "spear",
+		"level": 3,
+		"quantity": 1,
+		"effect": "",
+		"usable": True,
+		"price": 4,
+	}
 	assert state["legal"] == legal_view(full_snapshot().options)
 	assert state["history"] == ["tick 9: move:north -> +0.00"]
 

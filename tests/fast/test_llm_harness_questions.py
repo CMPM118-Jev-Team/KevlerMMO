@@ -1,6 +1,5 @@
 import random
 
-import pytest
 from llm_harness_fixtures import full_snapshot, make_snapshot
 
 from llm_harness.actions import option_id_for
@@ -60,31 +59,16 @@ def test_questions_match_the_legal_menu():
 	assert list(questions[MOVE_QUESTION]["criteria"]) == ["north", "east", "stay"]
 	assert set(questions[ATTACK_TARGET_QUESTION]["criteria"]) == {"3", "5"}
 	assert set(questions[ATTACK_STYLE_QUESTION]["criteria"]) == {"melee", "range"}
-	assert set(questions[SELL_PRICE_QUESTION]["criteria"]) == {"10", "50"}
+	assert set(questions[f"{SELL_PRICE_QUESTION}_0"]["criteria"]) == {"10", "50"}
 	assert set(questions[BUY_QUESTION]["criteria"]) == {"4", "6"}
 	assert set(questions[GIVE_TARGET_QUESTION]["criteria"]) == {"3", "5"}
 	assert set(questions[GIVE_GOLD_TARGET_QUESTION]["criteria"]) == {"3", "5"}
 
 
 def test_sell_price_question_shares_the_plan_guidance():
-	question = build_questions(full_snapshot())[SELL_PRICE_QUESTION]
+	question = build_questions(full_snapshot())[f"{SELL_PRICE_QUESTION}_0"]
 
 	assert SELL_PRICE_GUIDANCE in question["instructions"]
-
-
-def test_build_questions_rejects_an_asymmetric_direct_menu():
-	options = (
-		Option("move:stay", "Move", {"Direction": 4}),
-		Option("sell:0:1", "Sell", {"InventoryItem": 0, "Price": 0}),
-		Option("sell:1:2", "Sell", {"InventoryItem": 1, "Price": 1}),
-	)
-	snapshot = make_snapshot(
-		options=options,
-		inventory=(Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False)),
-	)
-
-	with pytest.raises(ValueError, match="sell options must cover the full product"):
-		build_questions(snapshot)
 
 
 def test_single_option_heads_are_left_to_compose():
@@ -101,7 +85,8 @@ def test_criteria_describe_the_entities_and_listings():
 	questions = build_questions(full_snapshot())
 
 	assert "player at distance 1" in questions[ATTACK_TARGET_QUESTION]["criteria"]["3"]
-	assert "spear level 3 for 4 gold" in questions[BUY_QUESTION]["criteria"]["4"]
+	listing = questions[BUY_QUESTION]["criteria"]["4"]
+	assert "spear level 3, quantity 1, for 4 gold in total" in listing
 
 
 def test_item_criteria_describe_the_item():
@@ -173,12 +158,35 @@ def test_compose_sell():
 		{
 			"action": {"choice": "sell"},
 			"sell_item": {"choice": "0"},
-			"sell_price": {"choice": "50"},
+			"sell_price_0": {"choice": "50"},
 		},
 		full_snapshot(),
 	)
 
 	assert action == {"Sell": {"InventoryItem": 0, "Price": 49}}
+
+
+def test_each_item_is_listed_at_its_own_price_answer():
+	options = tuple(
+		Option(f"sell:{slot}:{gold}", "Sell", {"InventoryItem": slot, "Price": gold - 1})
+		for slot, gold in ((0, 1), (0, 8), (1, 1), (1, 5), (1, 8), (2, 1))
+	)
+	items = tuple(Item(slot, 16, slot + 1, 1, False) for slot in range(3))
+	snapshot = make_snapshot(options=options, inventory=items)
+	questions = build_questions(snapshot)
+
+	assert list(questions["sell_price_0"]["criteria"]) == ["1", "8"]
+	assert list(questions["sell_price_1"]["criteria"]) == ["1", "5", "8"]
+	assert "sell_price_2" not in questions  # only one price, so it is filled in
+	for slot, price in ((0, 8), (1, 5), (2, 1)):
+		answers = {
+			"action": {"choice": "sell"},
+			"sell_item": {"choice": str(slot)},
+			"sell_price_0": {"choice": "8"},
+			"sell_price_1": {"choice": "5"},
+		}
+		expected = {"Sell": {"InventoryItem": slot, "Price": price - 1}}
+		assert compose_action(answers, snapshot) == expected
 
 
 def test_compose_buy():

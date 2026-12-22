@@ -43,12 +43,17 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
 - nmmo executes Buy (priority 20) before Sell (priority 70), so a listing cannot
   be bought on the tick it is posted. `_market_history` consumes Event rows
   incrementally per realm, resetting when the table's id allocator changes, and
-  `_sales` matches a buy to the latest listing of its item id only when seller,
-  type, level, quantity, price and tick window agree. (2026-12-16)
+  matches a buy to the latest listing of its item id. Do not compare quantities:
+  a listed stack can grow before it is bought. (2026-12-19)
 - `state["map"]` is one compact string from `perception.render_map_state`:
   dynamic legend, 15 glyph rows, then 8 spatial fact lines. All 16 material
   glyphs are injective (`_ ~ = . % f # s o u * d C w h F`). `render_map` still
   returns only the 15-row grid; there is no `map.rows`/`map.legend` dict. (2026-12-20)
+- urllib wraps only a failure to send in `URLError`. A timeout or dropped
+  connection while the reply is read raises a bare `TimeoutError`,
+  `RemoteDisconnected` or `IncompleteRead`, so `SystemOneClient` catches `OSError`
+  and `http.client.HTTPException` too; faking timeouts as `URLError` in tests
+  hides this. (2026-12-21)
 
 ## In flight
 
