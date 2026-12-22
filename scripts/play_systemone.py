@@ -18,9 +18,7 @@ and never appears in the log.
 
 # ruff: noqa: E402  (the repo root must be on sys.path before first-party imports)
 import argparse
-import hashlib
 import json
-import random
 import sys
 import threading
 import time
@@ -39,11 +37,12 @@ from llm_harness.adapter import snapshot
 from llm_harness.debug_view import DEFAULT_PORT, DebugView
 from llm_harness.decisions import preview_request
 from llm_harness.env import make_env, make_tasks, record_replay, save_replay
+from llm_harness.fake_client import FakeClient
 from llm_harness.frame import build_frame
 from llm_harness.policy import Decision, SystemOnePolicy
 from llm_harness.prompts import build
 from llm_harness.prompts import get as get_prompt_strategy
-from llm_harness.systemone import DEFAULT_MODEL, Response, SystemOneClient, SystemOneError
+from llm_harness.systemone import DEFAULT_MODEL, SystemOneClient, SystemOneError
 from memory_layer import (
 	AgentMemory,
 	FakeEmbedder,
@@ -53,36 +52,6 @@ from memory_layer import (
 	UsageTotals,
 	estimate_usd,
 )
-
-
-class FakeClient:
-	"""Deterministic stand-in for ``--dry-run``: a random legal criterion per question.
-
-	Each answer is drawn from its own RNG seeded by the question's content, so
-	the sequence is independent of thread scheduling and of how many questions
-	earlier calls happened to ask.
-	"""
-
-	def __init__(self, seed: int = 0) -> None:
-		self.seed = seed
-
-	def system_one(self, state: dict, questions: dict[str, dict]) -> Response:
-		answers = {}
-		for name, question in questions.items():
-			criteria = sorted(question.get("criteria") or {})
-			if question.get("type") == "choice" and criteria:
-				digest = hashlib.sha256(
-					json.dumps(
-						{"seed": self.seed, "name": name, "question": question}, sort_keys=True
-					).encode()
-				).hexdigest()
-				rng = random.Random(digest)
-				answers[name] = {
-					"type": "choice",
-					"choice": rng.choice(criteria),
-					"confidence": 1.0,
-				}
-		return Response(model="fake", answers=answers)
 
 
 def parse_args() -> argparse.Namespace:

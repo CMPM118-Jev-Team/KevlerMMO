@@ -35,8 +35,9 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
   `~/.bashrc` does not update its child shells. For Jev commands, read the key
   from `~/.config/environment.d/99-typesafe-api-key.conf` or restart OpenCode.
   (2026-12-20)
-- `policies/yaofeng_200M.pt` unpickles `agent_zoo.yaofeng.policy`, deleted in
-  3725370. Restore a loader module or shim it before `evaluate.py`. (2026-12-15)
+- `policies/yaofeng_200M.pt` unpickles `agent_zoo.yaofeng.policy`; the restored
+  compatibility module loads it for `training/collect_yaofeng.py`.
+  `policies/takeru_*.pt` still fail to unpickle. (2026-12-22)
 - `curriculum_with_embedding.pkl`, `*.metadata.pkl`, `runs/`, `.coverage` and
   `coverage.xml` are generated. Never hand-edit them.
 - `maps/` terrain is cached; `MAP_FORCE_GENERATION = False` means a missing map

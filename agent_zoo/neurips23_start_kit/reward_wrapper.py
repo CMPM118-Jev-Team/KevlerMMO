@@ -55,9 +55,10 @@ class RewardWrapper(BaseStatWrapper):
 
 	def action(self, agent_id, agent_atn):
 		"""Called before actions are passed from the model to the environment"""
-		# Keep track of the previous price and moves for each agent
-		self._history[agent_id]["prev_price"] = agent_atn["Sell"]["Price"]
-		self._history[agent_id]["prev_moves"].append(agent_atn["Move"]["Direction"])
+		# Keep track of the previous price and moves for each agent. Direct-action
+		# callers may send only the chosen heads, so default to no sell and stay.
+		self._history[agent_id]["prev_price"] = agent_atn.get("Sell", {}).get("Price", 0)
+		self._history[agent_id]["prev_moves"].append(agent_atn.get("Move", {}).get("Direction", 4))
 		return agent_atn
 
 	def reward_terminated_truncated_info(self, agent_id, reward, terminated, truncated, info):

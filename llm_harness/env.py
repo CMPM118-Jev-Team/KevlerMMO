@@ -10,6 +10,7 @@ five-minute fractal run that quietly overwrites cached terrain.
 
 from pathlib import Path
 
+import dill
 import nmmo
 import nmmo.core.config as nc
 from nmmo.render.replay_helper import FileReplayHelper
@@ -64,9 +65,19 @@ def make_env(agents: int, ticks: int, *, seed: int = 1, **config_kwargs) -> nmmo
 	return nmmo.Env(HarnessConfig(agents, ticks, **config_kwargs), seed=seed)
 
 
+def load_tasks(path: Path | str) -> list[TaskSpec]:
+	"""Load a dill-pickled list of TaskSpecs (the official held-out tasks)."""
+	return dill.loads(Path(path).read_bytes())
+
+
 def make_tasks(env, task: TaskSpec = DEFAULT_TASK):
 	"""One task per agent, for the ``make_task_fn`` argument of ``reset``."""
 	return make_task_from_spec(env.possible_agents, [task] * len(env.possible_agents))
+
+
+def make_task_list(env, tasks: list[TaskSpec]):
+	"""Assign one specific TaskSpec to each agent in ``env.possible_agents`` order."""
+	return make_task_from_spec(env.possible_agents, tasks)
 
 
 def record_replay(env) -> FileReplayHelper:

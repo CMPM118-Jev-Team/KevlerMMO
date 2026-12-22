@@ -1,0 +1,6 @@
+data/
+runs/
+logs/
+results/
+archive/
+__pycache__/
