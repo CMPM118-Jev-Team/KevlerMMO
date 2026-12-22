@@ -670,6 +670,9 @@ writes `score_summary.tsv`, `score_task_summary.tsv`,
   caps, fatal 402 stop and `--resume`.
 - `scripts/job.py` (`./mmo job`) — detached supervisor with wall clock, stall
   watchdog, process-group kill and `runs/jobs/<run-id>/` manifest/log.
+- `scripts/download_decision_models.py` (`./mmo download_models`) — mirrors the
+  public Google Drive folder into gitignored `DecisionModels/` (`Kev-base`,
+  `Kev-ft-plan-r13`), skipping files whose size already matches.
 - `llm_harness/runlog.py` — `RunLog`, `CallRecorder`, atomic JSON and fsynced
   JSONL used by paid/long runs for caps, crash journals and checkpoints.
 - `llm_harness/benchmark.py` — pure 32-agent category-weighted panel selection

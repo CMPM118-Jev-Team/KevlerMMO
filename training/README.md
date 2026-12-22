@@ -16,6 +16,11 @@ directory; outputs go under gitignored subdirectories:
 | `results/` | eval and validation outputs |
 | `archive/` | retired artifacts kept for reference |
 
+Shared checkpoints live in the gitignored repo-root `DecisionModels/` folder:
+`Kev-base` and `Kev-ft-plan-r13`. `./mmo download_models` mirrors the team's
+Google Drive folder into it; upload model folders there instead of committing
+them.
+
 ## Pipeline
 
 1. **Collect plan decisions** — `collect_jev_plan.py --record plan` labels Jev's

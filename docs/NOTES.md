@@ -74,11 +74,15 @@ in `docs/ARCHITECTURE.md` or a report under `docs/`.
 
 - (2026-12-22) Kev plan is the active line. Cleaned v10 plan data: 49,129
   records (30k train / 2k val / 17k held out); r13 is the selected checkpoint
-  (`training/runs/r13-plan-v10-clean30k-lr2e4/`). Official one-episode PvE:
+  (`DecisionModels/Kev-ft-plan-r13/`). Official one-episode PvE:
   **31.92** (seed 1, 16,165 calls, 0 errors; survival 0.542, market 0.784,
   skill 0.384, combat 0.250, item 0.163, exploration 0.250). r14 was rejected
   (3-seed representative mean 21.51 vs r13 32.15). The one-episode protocol is
   the canonical Kev benchmark; `training/` holds the reusable pipeline.
+- (2026-12-22) Shared checkpoints live in gitignored `DecisionModels/`:
+  `Kev-base` (stock `jaredpalmer/kev-0.8b`) and `Kev-ft-plan-r13`; r11 was
+  dropped. `./mmo download_models` syncs the team's public Google Drive folder
+  with no API key, skipping files whose sizes already match.
 - (2026-12-21) Long or paid runs go through `./mmo job submit --name ...
   --max-wall ... -- <cmd>` and only bounded `./mmo job wait <id> --timeout 30`
   polling; the repo OpenCode plugin caps foreground shell timeouts at 300 s and

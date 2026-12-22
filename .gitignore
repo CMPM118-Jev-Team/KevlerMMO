@@ -1,6 +1,8 @@
 experiments
 maps
 runs
+# Shared fine-tuned Kev checkpoints pulled from Google Drive
+DecisionModels/
 replay*/
 checkpoints
 wandb
