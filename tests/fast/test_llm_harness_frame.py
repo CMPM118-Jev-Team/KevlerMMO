@@ -3,7 +3,7 @@ import json
 from llm_harness_fixtures import full_snapshot
 
 from llm_harness.frame import FRAME_KEYS, build_frame
-from llm_harness.perception import Entity, to_state
+from llm_harness.perception import MAP_WIDTH, Entity, to_state
 from llm_harness.plans import plans
 from llm_harness.policy import Decision
 from llm_harness.prompts import build
@@ -96,11 +96,27 @@ def test_frame_reuses_the_decisions_request_verbatim():
 	assert frame["questions"] == {"q": {}}
 
 
+def test_plan_fallback_state_omits_the_legal_menu():
+	frame = build_frame(full_snapshot(), Decision(action={}, source="idle"))
+
+	assert "legal" not in frame["state"]
+	assert frame["questions"]["plan"]["type"] == "choice"
+
+
+def test_direct_fallback_state_keeps_the_legal_menu():
+	snapshot = full_snapshot()
+	frame = build_frame(snapshot, Decision(action={}, source="idle", decision_strategy="direct"))
+
+	assert frame["state"] == to_state(snapshot)
+	assert frame["questions"] == {}
+
+
 def test_grid_matches_the_state_map_and_entity_markers_are_centred():
 	snapshot = full_snapshot()
 	frame = build_frame(snapshot, model_decision())
 
-	assert frame["map"]["rows"] == frame["state"]["map"]["rows"]
+	map_lines = frame["state"]["map"].splitlines()
+	assert frame["map"]["rows"] == map_lines[1 : 1 + MAP_WIDTH]
 	assert len(frame["map"]["rows"]) == 15
 	assert frame["map"]["radius"] == 7
 	markers = {entity["index"]: entity for entity in frame["entities"]}

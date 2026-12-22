@@ -87,6 +87,8 @@ def full_menu() -> tuple[Option, ...]:
 		Option("move:east", "Move", {"Direction": 2}),
 		Option("move:stay", "Move", {"Direction": 4}),
 		Option("attack:3:melee", "Attack", {"Style": 0, "Target": 3}),
+		Option("attack:3:range", "Attack", {"Style": 1, "Target": 3}),
+		Option("attack:5:melee", "Attack", {"Style": 0, "Target": 5}),
 		Option("attack:5:range", "Attack", {"Style": 1, "Target": 5}),
 		Option("use:0", "Use", {"InventoryItem": 0}),
 		Option("destroy:0", "Destroy", {"InventoryItem": 0}),

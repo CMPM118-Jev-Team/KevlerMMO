@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] `python scripts/check.py --full` passes
+- [ ] `./mmo check_full` passes
 - [ ] The change matches the approved plan
 - [ ] New behavior has a fast test, or the gap is explained above
 - [ ] I can explain every changed line

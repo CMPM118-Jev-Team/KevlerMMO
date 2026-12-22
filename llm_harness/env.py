@@ -18,7 +18,6 @@ from nmmo.task.task_spec import TaskSpec, make_task_from_spec
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_TASK_TEXT = "Eat 3 food."
 DEFAULT_TASK = TaskSpec(eval_fn=bp.CountEvent, eval_fn_kwargs={"event": "EAT_FOOD", "N": 3})
 
 

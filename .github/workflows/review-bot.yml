@@ -1,0 +1,202 @@
+# REVIEW BOT: bounded, read-only tool-calling BayLeaf review on pull requests.
+# The runner (scripts/review_bot.py) and packer (scripts/pack_review_context.py)
+# are stdlib-only Python, loaded from the base branch so a PR cannot rewrite its
+# own reviewer. No API key is written to disk; keys reach only the Run step.
+# The bot never pushes or commits. A per-PR concurrency group cancels a stale
+# run when a newer push arrives, so only the latest head is billed to completion.
+name: Review bot
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: review-bot-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  BAYLEAF_USAGE_URL: https://api.bayleaf.dev/usage
+  # Enough diff for a large PR; larger diffs are cut and the model is told,
+  # so it never claims to have reviewed files after the cut.
+  DIFF_CAP_BYTES: "150000"
+  CI_LOG_CAP_BYTES: "15000"
+  # Byte budgets for the initial packed context (core docs + changed files).
+  REPO_CONTEXT_CAP_BYTES: "350000"
+  FILE_CAP_BYTES: "40000"
+  # Tool-calling sessions use more tokens; require a higher balance before
+  # starting on pro/xhigh, and cap total tool rounds per review.
+  REVIEW_PRO_MIN_USD: "0.50"
+  REVIEW_MAX_TOOL_ROUNDS: "12"
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      ready: ${{ steps.preflight.outputs.ready }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      # gh run list --commit filters on head_sha; github.sha is the merge commit.
+      CI_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Load trusted rules and runner
+        id: preflight
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+        run: |
+          set -euo pipefail
+          mkdir -p "$REVIEW_DIR" "$RUNNER_TEMP/bot"
+          printf 'REVIEW_DIR=%s\n' "$REVIEW_DIR" >> "$GITHUB_ENV"
+          skip() {
+            printf '%s\n' "$1" > "$REVIEW_DIR/review.md"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          # Read from the base branch so a PR cannot rewrite its own rules.
+          if ! git show "origin/$BASE_REF:REVIEWBOT.md" > "$REVIEW_DIR/reviewbot.md" 2>/dev/null; then
+            if [ -f REVIEWBOT.md ]; then
+              cp REVIEWBOT.md "$REVIEW_DIR/reviewbot.md"
+            else
+              skip '> **Review unavailable:** REVIEWBOT.md is missing on the base branch and in this PR.'
+            fi
+          fi
+          for script in review_bot.py pack_review_context.py; do
+            if ! git show "origin/$BASE_REF:scripts/$script" > "$RUNNER_TEMP/bot/$script" 2>/dev/null; then
+              # Fallback for the PR that introduces these files.
+              cp "scripts/$script" "$RUNNER_TEMP/bot/$script" 2>/dev/null \
+                || skip "> **Review unavailable:** scripts/$script is missing on the base branch and in this PR."
+            fi
+          done
+          python3 -m py_compile "$RUNNER_TEMP/bot/review_bot.py" "$RUNNER_TEMP/bot/pack_review_context.py"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Collect PR and CI context
+        if: steps.preflight.outputs.ready == 'true'
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          gh pr view "$PR" --repo "$GH_REPO" --json body --jq .body > "$REVIEW_DIR/pr-body.md" \
+            || { echo "gh pr view failed; using an empty PR body" >&2; : > "$REVIEW_DIR/pr-body.md"; }
+          gh pr diff "$PR" --repo "$GH_REPO" > "$RUNNER_TEMP/pr.diff" \
+            || { echo "gh pr diff failed; using an empty diff" >&2; : > "$RUNNER_TEMP/pr.diff"; }
+
+          status=passed
+          run_ids=$(gh run list --commit "$CI_SHA" --json databaseId,workflowName \
+            --jq '.[] | select(.workflowName != "Review bot") | .databaseId') \
+            || { status=unavailable; run_ids=""; }
+          for run in $run_ids; do
+            if timeout 180 gh run watch "$run" --exit-status > /dev/null 2>&1; then
+              continue
+            else
+              rc=$?
+              if [ "$rc" -eq 124 ]; then
+                if [ "$status" != failed ]; then
+                  status=running
+                fi
+              else
+                status=failed
+                gh run view "$run" --log-failed >> "$RUNNER_TEMP/ci-raw.txt" 2>/dev/null || true
+              fi
+            fi
+          done
+          printf '%s\n' "$status" > "$REVIEW_DIR/ci-status.txt"
+          echo "CI status: $status"
+
+          if [ -s "$RUNNER_TEMP/ci-raw.txt" ]; then
+            if python3 "$RUNNER_TEMP/bot/review_bot.py" redact < "$RUNNER_TEMP/ci-raw.txt" \
+                > "$RUNNER_TEMP/ci-redacted.txt"; then
+              raw_size=$(wc -c < "$RUNNER_TEMP/ci-redacted.txt" | tr -d '[:space:]')
+              tail -c "$CI_LOG_CAP_BYTES" "$RUNNER_TEMP/ci-redacted.txt" \
+                | iconv -c -f UTF-8 -t UTF-8 > "$REVIEW_DIR/ci-output.txt"
+              if [ "$raw_size" -gt "$CI_LOG_CAP_BYTES" ]; then
+                printf '> CI logs truncated: showing the last %s of %s bytes.\n\n' \
+                  "$CI_LOG_CAP_BYTES" "$raw_size" \
+                  | cat - "$REVIEW_DIR/ci-output.txt" > "$RUNNER_TEMP/ci-tmp" \
+                  && mv "$RUNNER_TEMP/ci-tmp" "$REVIEW_DIR/ci-output.txt"
+              fi
+            else
+              echo "CI log redaction failed; omitting all CI output" >&2
+              : > "$REVIEW_DIR/ci-output.txt"
+            fi
+          else
+            : > "$REVIEW_DIR/ci-output.txt"
+          fi
+
+      - name: Run review bot
+        if: steps.preflight.outputs.ready == 'true'
+        shell: bash
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+          BAYLEAF_API_KEY: ${{ secrets.BAYLEAF_API_KEY }}
+          BAYLEAF_API_KEY_1: ${{ secrets.BAYLEAF_API_KEY_1 }}
+          BAYLEAF_API_KEY_2: ${{ secrets.BAYLEAF_API_KEY_2 }}
+          BAYLEAF_API_KEY_3: ${{ secrets.BAYLEAF_API_KEY_3 }}
+          BAYLEAF_API_KEY_4: ${{ secrets.BAYLEAF_API_KEY_4 }}
+          BAYLEAF_API_KEY_5: ${{ secrets.BAYLEAF_API_KEY_5 }}
+        run: |
+          set -uo pipefail
+          python3 "$RUNNER_TEMP/bot/review_bot.py" run || {
+            echo "Review bot exited non-zero; the fallback review will be posted" >&2
+          }
+
+      - name: Ensure a review exists
+        if: always()
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+        run: |
+          mkdir -p "$REVIEW_DIR"
+          if [ ! -s "$REVIEW_DIR/review.md" ]; then
+            printf '%s\n' '> **Review unavailable:** the bot stopped before writing a review. Check the workflow logs.' > "$REVIEW_DIR/review.md"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: review
+          path: ${{ runner.temp }}/review/
+          if-no-files-found: error
+          retention-days: 30
+
+  post:
+    needs: review
+    if: always() && (needs.review.result == 'success' || needs.review.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: review
+      - name: Comment on the PR
+        run: gh pr comment "$PR" --repo "$GH_REPO" --body-file review.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.number }}
+      - name: Flag missing setup
+        if: always() && needs.review.result == 'success' && needs.review.outputs.ready != 'true'
+        run: echo "::error title=Review bot not set up::The PR comment explains what to do."
+      - name: Flag failure
+        if: always() && needs.review.result != 'success'
+        run: echo "::error title=Review bot failed::See the workflow logs."

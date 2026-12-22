@@ -10,8 +10,9 @@ use `plan-change`.
 
 ## Steps
 
-1. Run `python scripts/check.py --full`. If it fails, report the exact failing
-   commands and stop. Do not edit to make a check pass without approval.
+1. Run `./mmo check_full` (Windows: `.\mmo.cmd check_full`). If it fails,
+   report the exact failing commands and stop. Do not edit to make a check pass
+   without approval.
 2. Run the `review-change` skill on the diff. Fix critical findings with
    approval. List warnings for the human.
 3. Stage and commit in logical units. Use `.gitmessage`:

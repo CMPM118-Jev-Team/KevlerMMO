@@ -1,9 +1,11 @@
 import random
 
+import pytest
 from llm_harness_fixtures import full_snapshot, make_snapshot
 
 from llm_harness.actions import option_id_for
 from llm_harness.perception import Entity, Item, Option
+from llm_harness.plans import SELL_PRICE_GUIDANCE
 from llm_harness.questions import (
 	ACTION_QUESTION,
 	ATTACK_STYLE_QUESTION,
@@ -62,6 +64,27 @@ def test_questions_match_the_legal_menu():
 	assert set(questions[BUY_QUESTION]["criteria"]) == {"4", "6"}
 	assert set(questions[GIVE_TARGET_QUESTION]["criteria"]) == {"3", "5"}
 	assert set(questions[GIVE_GOLD_TARGET_QUESTION]["criteria"]) == {"3", "5"}
+
+
+def test_sell_price_question_shares_the_plan_guidance():
+	question = build_questions(full_snapshot())[SELL_PRICE_QUESTION]
+
+	assert SELL_PRICE_GUIDANCE in question["instructions"]
+
+
+def test_build_questions_rejects_an_asymmetric_direct_menu():
+	options = (
+		Option("move:stay", "Move", {"Direction": 4}),
+		Option("sell:0:1", "Sell", {"InventoryItem": 0, "Price": 0}),
+		Option("sell:1:2", "Sell", {"InventoryItem": 1, "Price": 1}),
+	)
+	snapshot = make_snapshot(
+		options=options,
+		inventory=(Item(0, 16, 1, 1, False), Item(1, 5, 1, 1, False)),
+	)
+
+	with pytest.raises(ValueError, match="sell options must cover the full product"):
+		build_questions(snapshot)
 
 
 def test_single_option_heads_are_left_to_compose():

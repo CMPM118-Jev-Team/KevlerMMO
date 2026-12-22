@@ -29,6 +29,7 @@ from llm_harness.perception import (
 	describe_listing,
 	legal_view,
 )
+from llm_harness.plans import SELL_PRICE_GUIDANCE
 
 HEAD_DESCRIPTIONS = {
 	"move": "Step one tile to a neighbouring square",
@@ -107,8 +108,8 @@ def build_questions(snapshot: Snapshot) -> dict[str, dict]:
 	_add(
 		questions,
 		MOVE_QUESTION,
-		"`you` is the @ in the centre of `map.rows`. Which direction should `you` "
-		"step? Only the directions in `legal.move` are possible.",
+		"`you` is the @ in the centre of the 15x15 grid in `map`. Which direction "
+		"should `you` step? Only the directions in `legal.move` are possible.",
 		{
 			direction: "Do not move this tick" if direction == "stay" else f"Step {direction}"
 			for direction in legal.get("move", [])
@@ -143,21 +144,18 @@ def build_questions(snapshot: Snapshot) -> dict[str, dict]:
 		{str(slot): _item_description(items, slot) for slot in legal.get("destroy", [])},
 	)
 
-	sell = legal.get("sell", [])
+	sell = legal.get("sell", {})
 	_add(
 		questions,
 		SELL_ITEM_QUESTION,
 		"Which inventory slot should `you` sell?",
-		{
-			str(slot): _item_description(items, slot)
-			for slot in sorted({row["slot"] for row in sell})
-		},
+		{str(slot): _item_description(items, slot) for slot in sell.get("slots", [])},
 	)
 	_add(
 		questions,
 		SELL_PRICE_QUESTION,
-		"For how much gold should `you` list the item?",
-		{str(gold): f"List for {gold} gold" for gold in sorted({row["gold"] for row in sell})},
+		f"For how much gold should `you` list the item? {SELL_PRICE_GUIDANCE}",
+		{str(gold): f"List for {gold} gold" for gold in sell.get("gold", [])},
 	)
 
 	_add(
@@ -167,41 +165,35 @@ def build_questions(snapshot: Snapshot) -> dict[str, dict]:
 		{str(index): _listing_description(listings, index) for index in legal.get("buy", [])},
 	)
 
-	give = legal.get("give", [])
+	give = legal.get("give", {})
 	_add(
 		questions,
 		GIVE_ITEM_QUESTION,
 		"Which inventory slot should `you` give away?",
-		{
-			str(slot): _item_description(items, slot)
-			for slot in sorted({row["slot"] for row in give})
-		},
+		{str(slot): _item_description(items, slot) for slot in give.get("slots", [])},
 	)
 	_add(
 		questions,
 		GIVE_TARGET_QUESTION,
 		"To which entity should `you` give the item?",
-		{
-			str(target): _entity_description(entities, target)
-			for target in sorted({row["target"] for row in give})
-		},
+		{str(target): _entity_description(entities, target) for target in give.get("targets", [])},
 	)
 
-	give_gold = legal.get("give_gold", [])
+	give_gold = legal.get("give_gold", {})
 	_add(
 		questions,
 		GIVE_GOLD_TARGET_QUESTION,
 		"To which entity should `you` give gold?",
 		{
 			str(target): _entity_description(entities, target)
-			for target in sorted({row["target"] for row in give_gold})
+			for target in give_gold.get("targets", [])
 		},
 	)
 	_add(
 		questions,
 		GIVE_GOLD_AMOUNT_QUESTION,
 		"How much gold should `you` give?",
-		{str(gold): f"Give {gold} gold" for gold in sorted({row["gold"] for row in give_gold})},
+		{str(gold): f"Give {gold} gold" for gold in give_gold.get("gold", [])},
 	)
 
 	return questions
@@ -253,12 +245,12 @@ def _option_id(answers: Mapping[str, Mapping], legal: dict, head: str) -> str | 
 		)
 		return f"destroy:{slot}"
 	if head == "sell":
-		sell = legal.get("sell", [])
+		sell = legal.get("sell", {})
 		slot = _answer_choice(answers, SELL_ITEM_QUESTION) or _only(
-			[str(row["slot"]) for row in sell]
+			[str(value) for value in sell.get("slots", [])]
 		)
 		gold = _answer_choice(answers, SELL_PRICE_QUESTION) or _only(
-			[str(row["gold"]) for row in sell]
+			[str(value) for value in sell.get("gold", [])]
 		)
 		return f"sell:{slot}:{gold}"
 	if head == "buy":
@@ -267,21 +259,21 @@ def _option_id(answers: Mapping[str, Mapping], legal: dict, head: str) -> str | 
 		)
 		return f"buy:{row}"
 	if head == "give":
-		give = legal.get("give", [])
+		give = legal.get("give", {})
 		slot = _answer_choice(answers, GIVE_ITEM_QUESTION) or _only(
-			[str(row["slot"]) for row in give]
+			[str(value) for value in give.get("slots", [])]
 		)
 		target = _answer_choice(answers, GIVE_TARGET_QUESTION) or _only(
-			[str(row["target"]) for row in give]
+			[str(value) for value in give.get("targets", [])]
 		)
 		return f"give:{slot}:{target}"
 	if head == "give_gold":
-		give_gold = legal.get("give_gold", [])
+		give_gold = legal.get("give_gold", {})
 		target = _answer_choice(answers, GIVE_GOLD_TARGET_QUESTION) or _only(
-			[str(row["target"]) for row in give_gold]
+			[str(value) for value in give_gold.get("targets", [])]
 		)
 		gold = _answer_choice(answers, GIVE_GOLD_AMOUNT_QUESTION) or _only(
-			[str(row["gold"]) for row in give_gold]
+			[str(value) for value in give_gold.get("gold", [])]
 		)
 		return f"give_gold:{target}:{gold}"
 	return None

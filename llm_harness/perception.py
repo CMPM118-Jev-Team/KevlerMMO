@@ -14,6 +14,7 @@ questions point at (``you.health``, ``legal.move``, ``task.text``).
 ``render_prompt`` is the same information as prose, for humans reading a log.
 """
 
+from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
 
 from llm_harness import constants as C
@@ -31,27 +32,52 @@ STYLES = ("melee", "range", "mage")
 MAP_RADIUS = 7
 MAP_WIDTH = 2 * MAP_RADIUS + 1
 
-MAP_LEGEND = "@=you .=grass ~=water #=stone T=tree o=ore f=foliage ?=unknown space=out of bounds"
+# Single material table: (material id, glyph, name), in the order counts are listed.
+MATERIALS = (
+	(C.VOID, "_", "void"),
+	(C.WATER, "~", "water"),
+	(C.GRASS, ".", "grass"),
+	(C.SCRUB, "%", "scrub"),
+	(C.FOLIAGE, "f", "foliage"),
+	(C.STONE, "#", "stone"),
+	(C.SLAG, "s", "slag"),
+	(C.ORE, "o", "ore"),
+	(C.STUMP, "u", "stump"),
+	(C.TREE, "*", "tree"),
+	(C.FRAGMENT, "d", "fragment"),
+	(C.CRYSTAL, "C", "crystal"),
+	(C.WEEDS, "w", "weeds"),
+	(C.HERB, "h", "herb"),
+	(C.FISH, "F", "fish"),
+	(C.OCEAN, "=", "ocean"),
+)
 
-# material -> one character; the ids are pinned against nmmo by the constants test
-GLYPHS = {
-	C.VOID: " ",
-	C.WATER: "~",
-	C.GRASS: ".",
-	C.SCRUB: "%",
-	C.FOLIAGE: "f",
-	C.STONE: "#",
-	C.SLAG: "s",
-	C.ORE: "o",
-	C.STUMP: "u",
-	C.TREE: "T",
-	C.FRAGMENT: "F",
-	C.CRYSTAL: "C",
-	C.WEEDS: "w",
-	C.HERB: "h",
-	C.OCEAN: "~",
-	C.FISH: "F",
-}
+# material id -> one character; the ids are pinned against nmmo by the constants test
+GLYPHS = {material: glyph for material, glyph, _ in MATERIALS}
+MATERIAL_ORDER = tuple(name for _, _, name in MATERIALS)
+MATERIAL_GLYPHS = {name: glyph for _, glyph, name in MATERIALS}
+GLYPH_NAMES = {glyph: name for _, glyph, name in MATERIALS} | {"@": "you", "?": "unknown"}
+
+# Display order for the dynamic legend; the ocean groups with the other water glyphs.
+MAP_GLYPH_ORDER = (
+	"_",
+	"~",
+	"=",
+	".",
+	"%",
+	"f",
+	"#",
+	"s",
+	"o",
+	"u",
+	"*",
+	"d",
+	"C",
+	"w",
+	"h",
+	"F",
+	"?",
+)
 
 # nmmo.systems.item.ITEM_TYPE_ID -> name. Keep in sync with item.py.
 ITEM_NAMES = {
@@ -108,18 +134,30 @@ class Entity:
 
 @dataclass(frozen=True)
 class Item:
-	"""One inventory slot."""
+	"""One inventory slot. ``listed_price`` is what it is for sale at, 0 when not listed."""
 
 	slot: int
 	type_id: int
 	level: int
 	quantity: int
 	equipped: bool
+	listed_price: int = 0
 
 	@property
 	def name(self) -> str:
 		"""Human-readable item type."""
 		return ITEM_NAMES.get(self.type_id, f"item{self.type_id}")
+
+
+@dataclass(frozen=True)
+class Sale:
+	"""How the agent's finished listings of one item at one price went."""
+
+	type_id: int
+	level: int
+	price: int
+	sold: int
+	unsold: int
 
 
 @dataclass(frozen=True)
@@ -167,6 +205,7 @@ class Snapshot:
 	market: tuple[Listing, ...]
 	options: tuple[Option, ...]
 	history: tuple[str, ...] = ()
+	sales: tuple[Sale, ...] = ()
 	held_style: str = "melee"  # the held weapon's attack style; melee for bare hands or a tool
 
 
@@ -194,6 +233,8 @@ def describe_entity(entity: Entity) -> str:
 def describe_item(item: Item) -> str:
 	"""One line naming an inventory item."""
 	suffix = ", equipped" if item.equipped else ""
+	if item.listed_price:
+		suffix += f", listed for {item.listed_price} gold"
 	return f"{item.name} level {item.level}, quantity {item.quantity}{suffix}"
 
 
@@ -220,6 +261,120 @@ def render_map(tiles: tuple[int, ...]) -> str:
 	return "\n".join(lines)
 
 
+def _glyph_name(glyph: str) -> str:
+	return GLYPH_NAMES.get(glyph, glyph)
+
+
+def _map_legend(rows: Sequence[str]) -> str:
+	present = {glyph for row in rows for glyph in row}
+	symbols = [glyph for glyph in MAP_GLYPH_ORDER if glyph in present]
+	return "@=you " + " ".join(f"{glyph}={_glyph_name(glyph)}" for glyph in symbols)
+
+
+def _map_counts(counter: dict[str, int]) -> str:
+	counts = [
+		f"{name} {counter[MATERIAL_GLYPHS[name]]}"
+		for name in MATERIAL_ORDER
+		if counter.get(MATERIAL_GLYPHS[name], 0) > 0
+	]
+	if counter.get("?", 0) > 0:
+		counts.append(f"unknown {counter['?']}")
+	return ", ".join(counts) or "none"
+
+
+def _direction_text(dr: int, dc: int) -> str:
+	parts = []
+	if dr < 0:
+		parts.append(f"north {abs(dr)}")
+	elif dr > 0:
+		parts.append(f"south {abs(dr)}")
+	if dc < 0:
+		parts.append(f"west {abs(dc)}")
+	elif dc > 0:
+		parts.append(f"east {abs(dc)}")
+	return " ".join(parts) or "here 0"
+
+
+def _map_facts(rows: Sequence[str]) -> list[str]:
+	"""Derived spatial facts the model reads after the grid."""
+	directions = (("north", -1, 0), ("east", 0, 1), ("south", 1, 0), ("west", 0, -1))
+	adjacent = ", ".join(
+		f"{name}={_glyph_name(rows[MAP_RADIUS + dr][MAP_RADIUS + dc])}"
+		for name, dr, dc in directions
+	)
+	diagonals = (
+		("northeast", -1, 1),
+		("southeast", 1, 1),
+		("southwest", 1, -1),
+		("northwest", -1, -1),
+	)
+	diagonal_text = ", ".join(
+		f"{name}={_glyph_name(rows[MAP_RADIUS + dr][MAP_RADIUS + dc])}"
+		for name, dr, dc in diagonals
+	)
+
+	positions: dict[str, list[tuple[int, int]]] = {}
+	for row, line in enumerate(rows):
+		for col, glyph in enumerate(line):
+			if glyph != "@":
+				positions.setdefault(glyph, []).append((row - MAP_RADIUS, col - MAP_RADIUS))
+	nearest: list[str] = []
+	for glyph in [MATERIAL_GLYPHS[name] for name in MATERIAL_ORDER] + ["?"]:
+		points = positions.get(glyph)
+		if not points:
+			continue
+		dr, dc = min(
+			points,
+			key=lambda point: (abs(point[0]) + abs(point[1]), abs(point[0]), abs(point[1])),
+		)
+		nearest.append(f"{_glyph_name(glyph)} {_direction_text(dr, dc)}")
+
+	row_counts: dict[str, int] = {}
+	for col, glyph in enumerate(rows[MAP_RADIUS]):
+		if col != MAP_RADIUS:
+			row_counts[glyph] = row_counts.get(glyph, 0) + 1
+	column_counts: dict[str, int] = {}
+	for row in range(MAP_WIDTH):
+		if row != MAP_RADIUS:
+			glyph = rows[row][MAP_RADIUS]
+			column_counts[glyph] = column_counts.get(glyph, 0) + 1
+	totals: dict[str, int] = {}
+	for row in rows:
+		for glyph in row:
+			if glyph != "@":
+				totals[glyph] = totals.get(glyph, 0) + 1
+
+	two_away = ", ".join(
+		f"{name}={_glyph_name(rows[MAP_RADIUS + 2 * dr][MAP_RADIUS + 2 * dc])}"
+		for name, dr, dc in directions
+	)
+	corners = (
+		("top-left", rows[0][0]),
+		("top-right", rows[0][MAP_WIDTH - 1]),
+		("bottom-left", rows[MAP_WIDTH - 1][0]),
+		("bottom-right", rows[MAP_WIDTH - 1][MAP_WIDTH - 1]),
+	)
+	corner_text = ", ".join(f"{name}={_glyph_name(glyph)}" for name, glyph in corners)
+	nearest_text = ", ".join(nearest)
+
+	return [
+		f"Directly adjacent to @: {adjacent}.",
+		f"Diagonally adjacent to @: {diagonal_text}.",
+		f"Same row as @ (excluding @; zero counts omitted): {_map_counts(row_counts)}.",
+		f"Nearest from @: {nearest_text}.",
+		f"Same column as @ (excluding @; zero counts omitted): {_map_counts(column_counts)}.",
+		f"On the whole map: {_map_counts(totals)}.",
+		f"2 tiles from @: {two_away}.",
+		f"Corners: {corner_text}.",
+	]
+
+
+def render_map_state(tiles: tuple[int, ...]) -> str:
+	"""Render the compact single-string map: legend, 15x15 grid and 8 fact lines."""
+	rows = render_map(tiles).splitlines()
+	return "\n".join([_map_legend(rows), *rows, *_map_facts(rows)])
+
+
 def render_entities(entities: tuple[Entity, ...], limit: int = 20) -> str:
 	"""List entities nearest first, with the action-target index."""
 	if not entities:
@@ -241,6 +396,8 @@ def render_inventory(inventory: tuple[Item, ...]) -> str:
 	rows = []
 	for item in inventory:
 		suffix = " (equipped)" if item.equipped else ""
+		if item.listed_price:
+			suffix += f" (listed for {item.listed_price}g)"
 		rows.append(f"[{item.slot}] {item.name} lvl={item.level} qty={item.quantity}{suffix}")
 	return "\n".join(rows)
 
@@ -279,8 +436,8 @@ Goal: {task} [{state}]
 Vitals: health={snapshot.health} food={snapshot.food} water={snapshot.water} gold={snapshot.gold}
 Reward last tick: {snapshot.reward:+.3f}
 
-Local map (15x15, {MAP_LEGEND}):
-{render_map(snapshot.tiles)}
+Local map (15x15):
+{render_map_state(snapshot.tiles)}
 
 Entities (bracket = target index for attack/give; d = offset from you):
 {render_entities(snapshot.entities)}
@@ -300,22 +457,46 @@ Legal actions (one per head per tick):
 Respond with JSON only: {{"actions": ["<option id>", ...]}}. Use [] to stay put."""
 
 
+def is_full_product(rows: Iterable[Sequence[Hashable]]) -> bool:
+	"""True when ``rows`` are the distinct Cartesian product of their columns."""
+	rows = [tuple(row) for row in rows]
+	if not rows:
+		return False
+	columns = len(rows[0])
+	if any(len(row) != columns for row in rows) or len(set(rows)) != len(rows):
+		return False
+	combinations = 1
+	for index in range(columns):
+		combinations *= len({row[index] for row in rows})
+	return combinations == len(rows)
+
+
+def _require_product(head: str, group: Sequence[Option]) -> None:
+	"""Reject a factored group that does not offer every combination of its parts."""
+	if not is_full_product(option.option_id.split(":")[1:] for option in group):
+		raise ValueError(f"{head} options must cover the full product of their parts")
+
+
 def legal_view(options: tuple[Option, ...]) -> dict:
 	"""The legal menu, grouped the way the questions ask about it.
 
 	One representation feeds both ``to_state`` and ``llm_harness.questions``,
 	so the state the model reads and the criteria it answers cannot drift.
-	Empty groups are omitted: a question is only asked when it has options.
+	Attack, sell, give and give-gold are full products of independent details,
+	so they are listed as their target/slot/price/style values rather than every
+	combination; a non-product menu raises because the questions cannot express
+	it. Empty groups are omitted: a question is only asked when it has options.
 	"""
-	view: dict[str, list] = {}
+	view: dict[str, object] = {}
 	move = [option.option_id.split(":")[1] for option in options if option.head == "Move"]
 	if move:
 		view["move"] = move
 
-	attacks = [option.option_id.split(":")[1:] for option in options if option.head == "Attack"]
-	targets = sorted({int(target) for target, _style in attacks})
-	styles = sorted({style for _target, style in attacks})
-	if targets:
+	attacks = [option for option in options if option.head == "Attack"]
+	if attacks:
+		_require_product("attack", attacks)
+		targets = sorted({option.args["Target"] for option in attacks})
+		styles = sorted({option.option_id.split(":")[2] for option in attacks})
 		view["attack_targets"] = targets
 		view["attack_styles"] = styles
 
@@ -327,35 +508,40 @@ def legal_view(options: tuple[Option, ...]) -> dict:
 	if destroy:
 		view["destroy"] = destroy
 
-	sell = [
-		{"slot": option.args["InventoryItem"], "gold": int(option.option_id.split(":")[2])}
-		for option in options
-		if option.head == "Sell"
-	]
+	sell = [option for option in options if option.head == "Sell"]
 	if sell:
-		view["sell"] = sell
+		_require_product("sell", sell)
+		view["sell"] = {
+			"slots": sorted({option.args["InventoryItem"] for option in sell}),
+			"gold": sorted({int(option.option_id.split(":")[2]) for option in sell}),
+		}
 
 	buy = [option.args["MarketItem"] for option in options if option.head == "Buy"]
 	if buy:
 		view["buy"] = buy
 
-	give = [
-		{"slot": option.args["InventoryItem"], "target": option.args["Target"]}
-		for option in options
-		if option.head == "Give"
-	]
+	give = [option for option in options if option.head == "Give"]
 	if give:
-		view["give"] = give
+		_require_product("give", give)
+		view["give"] = {
+			"slots": sorted({option.args["InventoryItem"] for option in give}),
+			"targets": sorted({option.args["Target"] for option in give}),
+		}
 
-	give_gold = [
-		{"target": option.args["Target"], "gold": int(option.option_id.split(":")[2])}
-		for option in options
-		if option.head == "GiveGold"
-	]
+	give_gold = [option for option in options if option.head == "GiveGold"]
 	if give_gold:
-		view["give_gold"] = give_gold
+		_require_product("give_gold", give_gold)
+		view["give_gold"] = {
+			"targets": sorted({option.args["Target"] for option in give_gold}),
+			"gold": sorted({int(option.option_id.split(":")[2]) for option in give_gold}),
+		}
 
 	return view
+
+
+def without_legal(state: dict) -> dict:
+	"""Return a shallow copy of ``state`` without the ``legal`` action menu."""
+	return {key: value for key, value in state.items() if key != "legal"}
 
 
 def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
@@ -383,14 +569,11 @@ def to_state(snapshot: Snapshot, *, entity_limit: int = 20) -> dict:
 			"complete": bool(snapshot.task_completed),
 		},
 		"reward_last_tick": round(float(snapshot.reward), 3),
-		"map": {
-			"radius": MAP_RADIUS,
-			"legend": MAP_LEGEND,
-			"rows": render_map(snapshot.tiles).splitlines(),
-		},
+		"map": render_map_state(snapshot.tiles),
 		"entities": [entity_state(entity) for entity in snapshot.entities[:entity_limit]],
 		"inventory": [item_state(item) for item in snapshot.inventory],
 		"market": [listing_state(listing) for listing in snapshot.market],
+		"your_sales": [sale_state(sale) for sale in snapshot.sales],
 		"legal": legal_view(snapshot.options),
 		"history": list(snapshot.history[-8:]),
 	}
@@ -411,13 +594,27 @@ def entity_state(entity: Entity) -> dict:
 
 
 def item_state(item: Item) -> dict:
-	"""The JSON shape of one inventory item, shared by ``to_state`` and ``frame``."""
+	"""The JSON shape of one inventory item, shared by ``to_state`` and ``frame``.
+	``listed_for`` is there only while the item is on the market."""
+	listed = {"listed_for": item.listed_price} if item.listed_price else {}
 	return {
 		"slot": item.slot,
 		"item": item.name,
 		"level": item.level,
 		"quantity": item.quantity,
 		"equipped": item.equipped,
+		**listed,
+	}
+
+
+def sale_state(sale: Sale) -> dict:
+	"""The JSON shape of one row of the sales record."""
+	return {
+		"item": ITEM_NAMES.get(sale.type_id, f"item{sale.type_id}"),
+		"level": sale.level,
+		"price": sale.price,
+		"sold": sale.sold,
+		"unsold": sale.unsold,
 	}
 
 
